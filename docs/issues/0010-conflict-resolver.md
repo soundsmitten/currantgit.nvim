@@ -2,17 +2,20 @@
 
 ## Status
 
-Slices 1-3 implemented (iterations 0025, 0027 and 0034); slice 4 not
-started. Touches index/worktree state: follows the Git safety doctrine and
-the two-phase implementation/adversarial-validation workflow in
+Slices 1-3 implemented (iterations 0025, 0027 and 0034), and the fugitive
+parity items left over from slice 3 (iteration 0035); slice 4 (a stretch)
+not started. Touches index/worktree state: follows the Git safety doctrine
+and the two-phase implementation/adversarial-validation workflow in
 `docs/development.md`.
 
 Slice 3 shipped with these keys, which differ from the table below: `rr`,
 `rs`, `ra` for continue/skip/abort (fugitive's rebase keys, mapped only
 while an operation is in progress), `R` for restore, and `s`/`-` as mark
-resolved with a marker guard. Still open from this issue: fugitive's `re`
-(edit the rebase todo), `2X`/`3X` (checkout --ours/--theirs), and showing
-the merged branch's name rather than its short SHA in the header.
+resolved with a marker guard. Iteration 0035 added fugitive's `re` (edit
+the rebase todo), `2X`/`3X` (checkout --ours/--theirs, action IDs
+`conflict-file.take_ours`/`conflict-file.take_theirs`; `conflict.take_ours`
+is the resolver's region action), and ref names in the header in place of
+short SHAs. Still open: slice 4.
 
 ## Goal
 

@@ -140,7 +140,7 @@ function M.match(path, stage_regions, live_regions, choices)
   return items
 end
 
-local function parse_unmerged(stdout, path)
+function M.parse_unmerged(stdout, path)
   local stages = {}
   for _, entry in ipairs(vim.split(stdout or "", "\0", { plain = true })) do
     -- `git help ls-files`: `<mode> SP <object> SP <stage> TAB <file>`.
@@ -209,7 +209,7 @@ function M.load(root, status, done)
       finish(nil)
       return
     end
-    item.stages = parse_unmerged(result.stdout, path)
+    item.stages = M.parse_unmerged(result.stdout, path)
     if not item.stages[2] and not item.stages[3] then
       item.missing = "both"
     elseif not item.stages[2] then

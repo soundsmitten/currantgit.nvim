@@ -62,13 +62,13 @@ return {
     fixture = merging,
     run = function(s)
       s:open_status()
-      s:wait("merge header", function() return has_line(s, "Merging " .. short(s, "MERGE_HEAD")) end)
+      s:wait("merge header", function() return has_line(s, "Merging side") end)
       s:git({ "merge", "--abort" })
       s:git({ "checkout", "-q", "side" })
       s:git({ "rebase", "-q", "main" }, { allow_failure = true })
       s:keys("r")
       s:wait("rebase header", function()
-        return has_line(s, ("Rebasing side onto %s (1/2)"):format(short(s, "main")))
+        return has_line(s, "Rebasing side onto main (1/2)")
       end)
       s:git({ "rebase", "--abort" })
       s:git({ "checkout", "-q", "main" })
@@ -187,7 +187,7 @@ return {
       s:keys(":wq<CR>")
       s:wait("merge committed", function() return head(s) ~= ours end)
       equal(s:git({ "log", "-1", "--format=%P" }), ours .. " " .. theirs, "two parents")
-      s:wait("header gone", function() return not has_line(s, "Merging " .. theirs:sub(1, 7)) and s:surface() == "status" end)
+      s:wait("header gone", function() return not has_line(s, "Merging side") and s:surface() == "status" end)
     end,
   },
   {

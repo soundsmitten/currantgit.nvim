@@ -303,8 +303,22 @@ R                       Recreate the file's original conflict with
                         file are lost; staged resolutions of other files are
                         not touched. Offered for text conflicts with both
                         sides; refused while the file has unsaved edits.
+2X  3X                  Take ours or theirs for the whole file (`git checkout
+                        --ours`/`--theirs`, stage 2 or 3), after confirming.
+                        If that side deleted the file, the worktree file is
+                        deleted instead, as Fugitive does. The index is not
+                        touched: the file stays unmerged until `s`, `R` can
+                        still recreate the conflict, and the other count
+                        takes the other side. Refused while the file has
+                        unsaved edits, or if its stages changed since status
+                        was drawn. Visual `2X`/`3X` take that side for every
+                        selected conflict row and name the rows they skip;
+                        a plain change is never discarded by them. During a
+                        rebase, ours is the branch being rebased onto and
+                        theirs is the commit being replayed (Git's terms).
 
-Discard and unstage are not offered on conflict rows.
+Plain `X` and unstage are not offered on conflict rows: `X` there only
+points at `2X`/`3X`.
 
 The resolver is ours (stage 2, read-only) | result (the real file) | theirs
 (stage 3, read-only), all in native |diff-mode|, so |]c| and |[c| work. With
@@ -405,13 +419,17 @@ OPERATIONS                                               *currantgit-operations*
 While a rebase, merge, cherry-pick or revert is in progress, status shows it
 under the branch, for example:
 
-    Rebasing side onto 1a2b3c4 (2/3)
-    Merging 9f8e7d6
+    Rebasing side onto main (2/3)
+    Merging side
 
 It is read from the repository's git dir the way Git's own `git-prompt.sh`
 does (`rebase-merge/`, `rebase-apply/`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`,
 `REVERT_HEAD`, `sequencer/todo`), so a linked worktree shows its own.
 `git am` and bisect are not recognized.
+
+The merged commit and a rebase's target are named by a ref that points at
+them, a local branch before a remote one before a tag (`git for-each-ref
+--points-at`). With none, or for cherry-pick and revert, the short SHA shows.
 
 These keys exist only while an operation is in progress, so `r` (refresh)
 never waits on them otherwise:
@@ -425,10 +443,15 @@ rs                      Skip the stopped commit (`--skip`). Not offered for
                         a merge: Git has no `merge --skip`.
 ra                      Abort (`--abort`), after confirming. Everything the
                         operation did, including resolutions, is lost.
+re                      Edit the rebase todo list (`git rebase --edit-todo`)
+                        in a split; `:wq` hands it back to Git. Only for a
+                        rebase with a todo (the default merge backend, not
+                        `--apply`).
 
-Fugitive maps `rr`, `rs` and `ra` for rebases only. CurrantGit uses the same
-keys for merge, cherry-pick and revert. If the operation on disk changed
-since status was drawn, these keys refuse and ask you to press `r`.
+Fugitive maps `rr`, `rs`, `ra` and `re` for rebases only. CurrantGit uses
+`rr`, `rs` and `ra` for merge, cherry-pick and revert too. If the operation
+on disk changed since status was drawn, these keys refuse and ask you to
+press `r`.
 
 CurrantGitOperation     The operation line (WarningMsg)
 
