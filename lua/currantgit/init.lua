@@ -48,6 +48,7 @@ local open_help
 local mark_changed
 local refresh_current_status_if_stale
 local with_git_dir
+local name_operation
 
 local status_namespace = vim.api.nvim_create_namespace("currantgit_status")
 local blame_namespace = vim.api.nvim_create_namespace("currantgit_blame")
@@ -434,6 +435,27 @@ local function conflict_blocker(root, path, size)
   end
 end
 
+-- Why `path` must not be unlinked directly, or nil. Git never writes
+-- through a symlinked leading directory (it refuses "beyond a symbolic
+-- link"), but a raw unlink follows one, out of the repository if it points
+-- there. So every directory between the root and the file must be a real
+-- directory (lstat, not stat), and the file itself must not be one. A
+-- symlink as the last component is fine: unlink removes the link.
+local function unsafe_to_unlink(root, path)
+  local parts = vim.split(path, "/", { plain = true })
+  local current = root
+  for index = 1, #parts - 1 do
+    current = vim.fs.joinpath(current, parts[index])
+    local stat = vim.uv.fs_lstat(current)
+    if not stat then return nil end -- nothing below a missing directory to delete
+    if stat.type == "link" then return parts[index] .. " is a symbolic link" end
+    if stat.type ~= "directory" then return parts[index] .. " is not a directory" end
+  end
+  local stat = vim.uv.fs_lstat(vim.fs.joinpath(root, path))
+  if stat and stat.type == "directory" then return "it is a directory" end
+  return nil
+end
+
 -- Re-reads unmodified buffers of a file Git just rewrote, without the
 -- W11 "file changed" prompt :checktime would raise.
 local function reload_unmodified(root, path)
@@ -631,6 +653,104 @@ local function action_context(buffer)
         action({ "checkout", "-m", "--", ":(literal)" .. item.path }, function()
           reload_unmodified(root, item.path)
           open_status(root)
+        end)
+      end)
+    end,
+    -- Fugitive's 2X/3X: replace each conflicted file in the worktree with
+    -- one side (`git checkout --ours|--theirs`, stage 2 or 3), after
+    -- confirming. A side that deleted the file has no stage to check out
+    -- (Git refuses: "does not have our version"), so taking it deletes the
+    -- worktree file, as fugitive does. The index is not touched: the file
+    -- stays unmerged until `s`, `R` can still recreate the conflict, and the
+    -- other count takes the other side. Refuses if the stages changed
+    -- since status was drawn.
+    take_side = function(items, side)
+      for _, item in ipairs(items) do
+        local open = buffer_for(root, item.path)
+        if open and vim.bo[open].modified then
+          vim.notify("CurrantGit: " .. item.path .. " has unsaved changes; write or discard them first",
+            vim.log.levels.WARN)
+          return
+        end
+      end
+      local paths = {}
+      for _, item in ipairs(items) do paths[#paths + 1] = item.path end
+      local function describe(item)
+        return item.missing == side and (item.path .. " (" .. side .. " deleted it: delete the file)") or item.path
+      end
+      local prompt
+      if #items == 1 then
+        prompt = ("Take %s for %s? Your edits to it are lost."):format(side, describe(items[1]))
+      else
+        local listed = {}
+        for _, item in ipairs(items) do listed[#listed + 1] = describe(item) end
+        prompt = ("Take %s for %d conflicted files? Your edits to them are lost.\n  %s\n"):format(side, #items,
+          table.concat(listed, "\n  "))
+      end
+      local confirm = "Take " .. side
+      vim.ui.select({ confirm, "Cancel" }, { prompt = prompt }, function(choice)
+        if choice ~= confirm then return end
+        action(vim.list_extend({ "ls-files", "-u", "-z", "--" }, literal_pathspecs(paths)), function(result)
+          local checkout, delete = {}, {}
+          for _, item in ipairs(items) do
+            -- Stage by stage: a sparse stages table (DU has 1 and 3) comes
+            -- back from vim.b as { a, vim.NIL, c }.
+            local now, shown, same = conflict.parse_unmerged(result.stdout, item.path), item.stages or {}, true
+            for stage = 1, 3 do
+              local was = shown[stage]
+              if was == vim.NIL then was = nil end
+              if now[stage] ~= was then same = false end
+            end
+            if not same then
+              vim.notify("CurrantGit: " .. item.path .. " changed since status was drawn; press r and try again",
+                vim.log.levels.WARN)
+              return
+            end
+            if item.missing == side then
+              local unsafe = unsafe_to_unlink(root, item.path)
+              if unsafe then
+                vim.notify("CurrantGit: not deleting " .. item.path .. ": " .. unsafe, vim.log.levels.WARN)
+                return
+              end
+              delete[#delete + 1] = item.path
+            else
+              checkout[#checkout + 1] = item.path
+            end
+          end
+          local function remove()
+            for _, path in ipairs(delete) do
+              local ok, err = vim.uv.fs_unlink(vim.fs.joinpath(root, path))
+              if not ok and not (err or ""):match("^ENOENT") then
+                vim.notify("CurrantGit: could not delete " .. path .. ": " .. tostring(err), vim.log.levels.ERROR)
+              end
+            end
+            open_status(root)
+          end
+          if #checkout == 0 then
+            remove()
+            return
+          end
+          action(vim.list_extend({ "checkout", "--" .. side, "--" }, literal_pathspecs(checkout)), function()
+            for _, path in ipairs(checkout) do reload_unmodified(root, path) end
+            remove()
+          end)
+        end)
+      end)
+    end,
+    -- Fugitive's `re`: `git rebase --edit-todo`, the todo opened in a split
+    -- through git_editor. Refuses if the rebase is no longer the one shown.
+    edit_todo = function()
+      local shown = vim.b[buffer].currantgit_operation
+      with_git_dir(root, function(git_dir)
+        local current = operation.read(git_dir)
+        if not current or not operation.same(current, shown) then
+          vim.notify("CurrantGit: the operation in progress changed since status was drawn; press r and try again",
+            vim.log.levels.WARN)
+          return
+        end
+        action({ "rebase", "--edit-todo" }, function()
+          mark_changed(root)
+          refresh_current_status_if_stale()
         end)
       end)
     end,
@@ -993,7 +1113,7 @@ end
 -- Visual `s`/`u`/`-`/`X`. `key` names the action family; each selected
 -- item is checked against the same registry predicate its normal-mode
 -- action uses, and anything that does not qualify is skipped and reported.
-local function dispatch_selection(buffer, key)
+local function dispatch_selection(buffer, key, count)
   local items = selected_items(buffer)
   local context = action_context(buffer)
   local files, hunks = {}, {}
@@ -1023,6 +1143,18 @@ local function dispatch_selection(buffer, key)
     end
     report_skipped(skipped, id .. " unavailable")
     if #chosen > 0 then context.apply_hunks(chosen, key == "u") end
+    return
+  end
+  -- Visual 2X/3X: take a side for every selected conflict; plain changes
+  -- are skipped and named, never discarded.
+  if key == "X" and (count == 2 or count == 3) then
+    local id = count == 2 and "conflict-file.take_ours" or "conflict-file.take_theirs"
+    local chosen, skipped = {}, {}
+    for _, item in ipairs(files) do
+      if is_available(id, context, item) then chosen[#chosen + 1] = item else skipped[#skipped + 1] = item.path end
+    end
+    report_skipped(skipped, id .. " unavailable")
+    if #chosen > 0 then context.take_side(chosen, count == 2 and "ours" or "theirs") end
     return
   end
   local root = vim.b[buffer].currantgit_root
@@ -1093,7 +1225,21 @@ local function attach_status(buffer)
   map("n", "s", function() dispatch_current_key(buffer, "s") end)
   map("n", "u", function() dispatch_current_key(buffer, "u") end)
   map("n", "-", function() dispatch_current(buffer, "item.toggle") end)
-  map("n", "X", function() dispatch_current(buffer, "item.discard") end)
+  -- Fugitive's X: a count of 2 or 3 takes ours or theirs for a conflict;
+  -- a plain X never touches a conflicted file.
+  map("n", "X", function()
+    local count = vim.v.count
+    if count == 2 or count == 3 then
+      dispatch_current(buffer, count == 2 and "conflict-file.take_ours" or "conflict-file.take_theirs")
+      return
+    end
+    local item = current_item(buffer)
+    if type(item) == "table" and item.kind == "conflict-file" then
+      vim.notify("CurrantGit: use 2X to take ours or 3X to take theirs for " .. item.path, vim.log.levels.WARN)
+      return
+    end
+    dispatch_current(buffer, "item.discard")
+  end)
   map("n", "r", function() dispatch_current(buffer, "surface.refresh") end)
   map("n", "g?", function() dispatch_current(buffer, "surface.help") end)
   map("n", "=", function() dispatch_current_key(buffer, "=") end)
@@ -1104,7 +1250,8 @@ local function attach_status(buffer)
   -- Only while an operation is in progress: a permanent `rr` would make
   -- every plain `r` (refresh) wait out 'timeoutlen'.
   local op = vim.b[buffer].currantgit_operation
-  for key, id in pairs({ rr = "operation.continue", rs = "operation.skip", ra = "operation.abort" }) do
+  for key, id in pairs({ rr = "operation.continue", rs = "operation.skip", ra = "operation.abort",
+    re = "operation.edit_todo" }) do
     if op and is_available(id, action_context(buffer), nil) then
       map("n", key, function() dispatch_current(buffer, id) end)
     else
@@ -1112,7 +1259,7 @@ local function attach_status(buffer)
     end
   end
   for _, key in ipairs({ "s", "u", "-", "X" }) do
-    map("x", key, function() dispatch_selection(buffer, key) end)
+    map("x", key, function() dispatch_selection(buffer, key, vim.v.count) end)
   end
   local group = vim.api.nvim_create_augroup("CurrantGitStatus" .. buffer, { clear = true })
   vim.api.nvim_create_autocmd("CursorMoved", {
@@ -1793,6 +1940,36 @@ end
 
 -- The repository's git dir, looked up once per root. A linked worktree has
 -- its own (where its MERGE_HEAD and rebase state live).
+-- Fills `op.names` with a ref name for each commit operation.named lists
+-- (operation.ref_name), then calls back with op. A failed lookup only costs
+-- the name: the header falls back to the short SHA.
+name_operation = function(root, op, callback)
+  if not op then
+    callback(nil)
+    return
+  end
+  op.names = {}
+  local fields = {}
+  for field, sha in pairs(operation.named(op)) do
+    if sha then fields[#fields + 1] = { field, sha } end
+  end
+  local function next_name(index)
+    if index > #fields then
+      callback(op)
+      return
+    end
+    local field, sha = fields[index][1], fields[index][2]
+    execute({ git_command(), "for-each-ref", "--points-at=" .. sha, "--format=%(refname) %(refname:short)",
+      "refs/heads", "refs/remotes", "refs/tags" }, { cwd = root, text = true }, function(result)
+      schedule(function()
+        if result.code == 0 then op.names[field] = operation.ref_name(result.stdout) end
+        next_name(index + 1)
+      end)
+    end)
+  end
+  next_name(1)
+end
+
 with_git_dir = function(root, callback)
   if state.git_dirs[root] then
     callback(state.git_dirs[root])
@@ -1845,7 +2022,8 @@ open_status = function(root, mods)
           if request ~= state.status_request then return end
           with_git_dir(root, function(git_dir)
           if request ~= state.status_request then return end
-          local op = operation.read(git_dir)
+          name_operation(root, operation.read(git_dir), function(op)
+          if request ~= state.status_request then return end
           local lines, line_items, fold_levels, section_nodes, highlights, item_sections, diff_regions =
             render_status_body(header, branch, sections, items, expanded, op)
           local buffer = set_buffer(lines, items, "status", line_items, root, fold_levels, highlights, mods, {
@@ -1860,6 +2038,7 @@ open_status = function(root, mods)
           vim.b[buffer].currantgit_status_tick = seen_tick
           state.status_pending_tick = nil
           vim.b.currantgit_sections = section_nodes
+          end)
           end)
         end)
       end)
@@ -2076,6 +2255,42 @@ function M.setup(opts)
       end,
       run = function(context)
         context.operation(op.verb)
+        return true
+      end,
+    })
+  end
+  actions.register({
+    id = "operation.edit_todo",
+    label = "edit todo",
+    key = "re",
+    desc = "edit the rebase todo list",
+    is_available = function(context)
+      local current = context.buffer and vim.b[context.buffer].currantgit_title == "status"
+        and vim.b[context.buffer].currantgit_operation
+      -- Only the merge backend keeps a todo (rebase-merge/); for --apply
+      -- Git refuses: "can only be used during interactive rebase".
+      return current ~= nil and current ~= false and current.kind == "rebase" and current.backend == "merge"
+    end,
+    run = function(context)
+      context.edit_todo()
+      return true
+    end,
+  })
+  for _, take in ipairs({
+    { id = "conflict-file.take_ours", key = "2X", side = "ours", desc = "take ours for the whole file, after confirming" },
+    { id = "conflict-file.take_theirs", key = "3X", side = "theirs", desc = "take theirs for the whole file, after confirming" },
+  }) do
+    actions.register({
+      id = take.id,
+      label = "take " .. take.side,
+      key = take.key,
+      desc = take.desc,
+      applies_to = { "conflict-file" },
+      is_available = function(_, item)
+        return item.missing ~= "both"
+      end,
+      run = function(context, item)
+        context.take_side({ item }, take.side)
         return true
       end,
     })

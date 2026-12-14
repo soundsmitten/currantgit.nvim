@@ -25,6 +25,7 @@ function M.read(git_dir)
   if exists(at("rebase-merge")) then
     return {
       kind = "rebase",
+      backend = "merge",
       head_name = read(at("rebase-merge/head-name")),
       onto = read(at("rebase-merge/onto")),
       step = tonumber(read(at("rebase-merge/msgnum")) or ""),
@@ -35,6 +36,7 @@ function M.read(git_dir)
     if not exists(at("rebase-apply/rebasing")) then return nil end
     return {
       kind = "rebase",
+      backend = "apply",
       head_name = read(at("rebase-apply/head-name")),
       onto = read(at("rebase-apply/onto")),
       step = tonumber(read(at("rebase-apply/next")) or ""),
@@ -42,7 +44,10 @@ function M.read(git_dir)
     }
   end
   if exists(at("MERGE_HEAD")) then
-    return { kind = "merge", commit = (read(at("MERGE_HEAD")) or ""):match("^%x+") }
+    -- One line per merged commit; an octopus merge has several.
+    local heads = {}
+    for sha in (read(at("MERGE_HEAD")) or ""):gmatch("%x+") do heads[#heads + 1] = sha end
+    return { kind = "merge", commit = heads[1], heads = heads }
   end
   if exists(at("CHERRY_PICK_HEAD")) then
     return { kind = "cherry-pick", commit = (read(at("CHERRY_PICK_HEAD")) or ""):match("^%x+") }
@@ -59,16 +64,51 @@ function M.read(git_dir)
   return nil
 end
 
--- One status header line, e.g. "Rebasing side onto 1a2b3c4 (2/3)".
+-- The commits the header names by ref when one points at them: the merged
+-- commit, and a rebase's onto. Cherry-pick and revert name a commit, not a
+-- branch, so they keep the SHA.
+function M.named(op)
+  if op.kind == "merge" then
+    local named = {}
+    for index, sha in ipairs(op.heads or { op.commit }) do named["head" .. index] = sha end
+    return named
+  end
+  if op.kind == "rebase" then return { onto = op.onto } end
+  return {}
+end
+
+-- A display name for a commit from `git for-each-ref --points-at=<sha>
+-- --format='%(refname) %(refname:short)' refs/heads refs/remotes refs/tags`
+-- output (a refname cannot contain a space, `git help check-ref-format`).
+-- for-each-ref sorts by refname, so a local branch wins over a remote one
+-- over a tag. A remote's symbolic HEAD is skipped.
+function M.ref_name(output)
+  for line in (output or ""):gmatch("[^\n]+") do
+    local full, short = line:match("^(%S+) (%S+)$")
+    if full and not full:match("^refs/remotes/.+/HEAD$") then return short end
+  end
+end
+
+-- One status header line, e.g. "Rebasing side onto main (2/3)". `op.names`
+-- holds ref names found for the commits M.named lists; a commit with none
+-- shows its short SHA.
 function M.describe(op)
-  local function short(sha) return sha and sha:sub(1, 7) or "?" end
+  local names = op.names or {}
+  local function show(field, sha)
+    return names[field] or (sha and sha:sub(1, 7)) or "?"
+  end
   if op.kind == "rebase" then
     local branch = op.head_name and op.head_name:gsub("^refs/heads/", "") or "HEAD"
     local progress = (op.step and op.total) and (" (%d/%d)"):format(op.step, op.total) or ""
-    return ("Rebasing %s onto %s%s"):format(branch, short(op.onto), progress)
+    return ("Rebasing %s onto %s%s"):format(branch, show("onto", op.onto), progress)
   end
-  local verb = ({ merge = "Merging", ["cherry-pick"] = "Cherry-picking", revert = "Reverting" })[op.kind]
-  return verb .. " " .. short(op.commit)
+  if op.kind == "merge" then
+    local shown = {}
+    for index, sha in ipairs(op.heads or { op.commit }) do shown[#shown + 1] = show("head" .. index, sha) end
+    return "Merging " .. table.concat(shown, ", ")
+  end
+  local verb = ({ ["cherry-pick"] = "Cherry-picking", revert = "Reverting" })[op.kind]
+  return verb .. " " .. show("commit", op.commit)
 end
 
 -- Same operation? Used to refuse a key press against a stale status.

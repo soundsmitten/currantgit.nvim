@@ -310,3 +310,22 @@ these, see [`decisions/`](decisions/).
   `("a", "b")`. This only affects the *pattern* argument; `\0` inside the
   string being searched, or inside a plain (non-pattern) `string.find`
   call, is unaffected.
+
+- **A sparse Lua array stored in `vim.b`/`vim.g`/`vim.w` comes back with
+  `vim.NIL` in its holes.** `vim.b.x = { [1] = "a", [3] = "c" }` reads back
+  as `{ "a", vim.NIL, "c" }` (confirmed, Neovim 0.12.4). `vim.NIL` is
+  truthy and `~= nil`, so `t[2] == nil` and `vim.deep_equal` against the
+  original both fail. This bit the conflict `stages` table, which is sparse
+  for a delete/modify conflict (`DU` has stages 1 and 3): a stale-state
+  check compared it with a fresh `ls-files -u` parse and refused every
+  `DU` row. Normalize `vim.NIL` to nil (or compare key by key) when a table
+  read back from a buffer variable can have holes.
+
+- **`actions.register` silently replaces an action with the same ID.** That
+  is deliberate (setup may run twice), but it means a second module
+  registering an ID that already exists wins without a warning, and every
+  key bound to the first one dispatches to the second, typically as
+  "action unavailable" because `applies_to` no longer matches. The
+  resolver's region actions own `conflict.*`; file-level conflict actions
+  live under `conflict-file.*`. Check `rg 'id = "<id>"'` and the tables
+  in lua/currantgit/conflict.lua before choosing a new ID.

@@ -128,7 +128,7 @@ return {
       s:keys(":cd " .. vim.fn.fnameescape(s.worktree) .. "<CR>")
       s:open_status()
       s:wait("worktree header", function()
-        return has_line(s, "Merging " .. short(s, "side"))
+        return has_line(s, "Merging side")
       end)
     end,
   },
@@ -143,7 +143,7 @@ return {
       expect(vim.uv.fs_stat(s.dir .. "/.git/rebase-apply") ~= nil, "Git used the apply backend")
       s:open_status()
       s:wait("rebase header", function()
-        return has_line(s, ("Rebasing side onto %s (1/1)"):format(short(s, "main")))
+        return has_line(s, "Rebasing side onto main (1/1)")
       end)
       s:write("f.txt", "a\nAPPLIED\nc\n")
       s:git({ "add", "f.txt" })
@@ -160,7 +160,7 @@ return {
     end,
     run = function(s)
       s:open_status()
-      s:wait("merge header", function() return has_line(s, "Merging " .. short(s, "side")) end)
+      s:wait("merge header", function() return has_line(s, "Merging side") end)
       -- Outside Neovim: abort the merge and start a rebase instead.
       s:git({ "merge", "--abort" })
       s:git({ "checkout", "-q", "side" })
