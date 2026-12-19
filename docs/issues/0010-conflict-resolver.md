@@ -3,8 +3,8 @@
 ## Status
 
 Slices 1-3 implemented (iterations 0025, 0027 and 0034), and the fugitive
-parity items left over from slice 3 (iteration 0035); slice 4 (a stretch)
-not started. Touches index/worktree state: follows the Git safety doctrine
+parity items left over from slice 3 (iteration 0035); slice 4 done
+(iteration 0037). Touches index/worktree state: follows the Git safety doctrine
 and the two-phase implementation/adversarial-validation workflow in
 `docs/development.md`.
 
@@ -15,7 +15,10 @@ resolved with a marker guard. Iteration 0035 added fugitive's `re` (edit
 the rebase todo), `2X`/`3X` (checkout --ours/--theirs, action IDs
 `conflict-file.take_ours`/`conflict-file.take_theirs`; `conflict.take_ours`
 is the resolver's region action), and ref names in the header in place of
-short SHAs. Still open: slice 4.
+short SHAs. Iteration 0037 shipped slice 4: `cm` takes a suggested merge
+of non-overlapping edits in a region (a preview first, never applied
+silently; docs/decisions/0017), and status names files rerere resolved.
+All slices are done.
 
 ## Goal
 

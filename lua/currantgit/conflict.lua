@@ -1,4 +1,4 @@
--- Conflict model and resolver view (docs/issues/0010, slices 1-2).
+-- Conflict model and resolver view (docs/issues/0010, slices 1-2 and 4).
 --
 -- Two sources, never confused:
 --   * sides (ours/base/theirs, and how many regions the file started with)
@@ -49,31 +49,33 @@ local SIDE_HIGHLIGHT = {
 -- (`<<<<<<<<`) or trailing text without the space is ordinary content.
 local MARKER_SIZE = 7
 
-local function marker(line, char)
-  local run = string.rep(char, MARKER_SIZE)
+local function marker(line, char, size)
+  local run = string.rep(char, size)
   if line == run then return true, nil end
-  if line:sub(1, MARKER_SIZE + 1) == run .. " " then return true, line:sub(MARKER_SIZE + 2) end
+  if line:sub(1, size + 1) == run .. " " then return true, line:sub(size + 2) end
   return false
 end
 
 -- Parses `merge`, `diff3` and `zdiff3` style markers (`git help config`,
 -- merge.conflictStyle). Returns regions with 1-based marker line numbers;
 -- an unterminated region is dropped rather than guessed at.
-function M.parse_markers(lines)
+-- `size` is the file's `conflict-marker-size` attribute (default 7).
+function M.parse_markers(lines, size)
+  size = tonumber(size) or MARKER_SIZE
   local regions = {}
   local current
   local part
   for index, line in ipairs(lines) do
-    local is_open, open_label = marker(line, "<")
+    local is_open, open_label = marker(line, "<", size)
     if is_open then
       current = { start = index, ours = {}, theirs = {}, ours_label = open_label }
       part = "ours"
     elseif current then
-      local is_base, base_label = marker(line, "|")
-      local is_close, close_label = marker(line, ">")
+      local is_base, base_label = marker(line, "|", size)
+      local is_close, close_label = marker(line, ">", size)
       if is_base and part == "ours" then
         current.base, current.base_label, current.base_marker, part = {}, base_label, index, "base"
-      elseif line == string.rep("=", MARKER_SIZE) and (part == "ours" or part == "base") then
+      elseif line == string.rep("=", size) and (part == "ours" or part == "base") then
         current.separator, part = index, "theirs"
       elseif is_close and part == "theirs" then
         current.finish, current.theirs_label = index, close_label
@@ -90,8 +92,215 @@ end
 
 local split_content = panes.split_content
 
+-- The live regions of a result buffer, at its file's marker size.
+local function live_markers(buffer)
+  local item = vim.b[buffer].currantgit_conflict
+  return M.parse_markers(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), item and item.marker_size)
+end
+
+local function is_prefix(part, whole)
+  if #part > #whole then return false end
+  for index = 1, #part do
+    if part[index] ~= whole[index] then return false end
+  end
+  return true
+end
+
+-- Merge-style markers carry no base. The same merge in diff3 style does,
+-- but merge style joins neighbouring conflicts (with the unchanged lines
+-- between them) into one region. Rebuild each base-less region from
+-- consecutive diff3 regions plus their gaps, accepting a match only when
+-- both its ours and its theirs come out identical. Gap lines are then
+-- unchanged on both sides, so they are base lines too (`derived_base`;
+-- `c0` still needs a real one, so it keeps refusing merge-style regions).
+--
+-- Matching ours and theirs alone is not enough: merge style also splits a
+-- diff3 region at lines both sides share, and a split-off half can look
+-- exactly like a later conflict. Taking ours in every region gives the same
+-- file in every style, so a region and the part it starts with must also
+-- start at the same line of that file.
+local function ours_offsets(regions)
+  local offsets, dropped = {}, 0
+  for index, region in ipairs(regions) do
+    offsets[index] = region.start - 1 - dropped
+    dropped = dropped + (region.finish - region.start + 1) - #region.ours
+  end
+  return offsets
+end
+
+function M.derive_bases(regions, diff3_lines, size)
+  local parts = M.parse_markers(diff3_lines, size)
+  local region_offsets, part_offsets = ours_offsets(regions), ours_offsets(parts)
+  local next_part = 1
+  for index, region in ipairs(regions) do
+    local start = next_part
+    while start <= #parts and part_offsets[start] < region_offsets[index] do start = start + 1 end
+    if not region.base and start <= #parts and part_offsets[start] == region_offsets[index] then
+      local ours, theirs, base = {}, {}, {}
+      for j = start, #parts do
+        local part = parts[j]
+        if not part.base then break end
+        vim.list_extend(ours, part.ours)
+        vim.list_extend(theirs, part.theirs)
+        vim.list_extend(base, part.base)
+        if not (is_prefix(ours, region.ours) and is_prefix(theirs, region.theirs)) then break end
+        if #ours == #region.ours and #theirs == #region.theirs then
+          region.derived_base = base
+          start = j
+          break
+        end
+        if j == #parts then break end
+        local gap = vim.list_slice(diff3_lines, part.finish + 1, parts[j + 1].start - 1)
+        vim.list_extend(ours, gap)
+        vim.list_extend(theirs, gap)
+        vim.list_extend(base, gap)
+      end
+    end
+    next_part = start
+  end
+  return regions
+end
+
+-- Each side's line edits against `base`, as half-open base ranges
+-- [lo, hi) with replacement lines; an insertion has lo == hi.
+-- vim.diff indices: {start_a, count_a, start_b, count_b}, and a zero
+-- count's start is the line before (`:help vim.diff()`).
+local function edits(base, side, algorithm)
+  local function text(lines) return #lines > 0 and table.concat(lines, "\n") .. "\n" or "" end
+  local result = {}
+  for _, hunk in ipairs(vim.diff(text(base), text(side), { result_type = "indices", algorithm = algorithm })) do
+    local start_a, count_a, start_b, count_b = hunk[1], hunk[2], hunk[3], hunk[4]
+    local lo = count_a > 0 and start_a or start_a + 1
+    result[#result + 1] = {
+      lo = lo,
+      hi = lo + count_a,
+      lines = count_b > 0 and vim.list_slice(side, start_b, start_b + count_b - 1) or {},
+    }
+  end
+  return result
+end
+
+local function collide(a, b)
+  if a.lo == a.hi and b.lo == b.hi then return a.lo == b.lo end
+  if a.lo == a.hi then return b.lo < a.lo and a.lo < b.hi end
+  if b.lo == b.hi then return a.lo < b.lo and b.lo < a.hi end
+  return a.lo < b.hi and b.lo < a.hi
+end
+
+local function suggest_lines(base, ours_lines, theirs_lines, algorithm)
+  local ours, theirs = edits(base, ours_lines, algorithm), edits(base, theirs_lines, algorithm)
+  local all = vim.list_extend({}, ours)
+  for _, theirs_edit in ipairs(theirs) do
+    local duplicate = false
+    for _, ours_edit in ipairs(ours) do
+      if ours_edit.lo == theirs_edit.lo and ours_edit.hi == theirs_edit.hi
+        and vim.deep_equal(ours_edit.lines, theirs_edit.lines) then
+        duplicate = true
+      elseif collide(ours_edit, theirs_edit) then
+        return nil, "both sides change the same lines"
+      end
+    end
+    if not duplicate then all[#all + 1] = theirs_edit end
+  end
+  -- At one position an insertion goes before a replacement that starts
+  -- there; two edits never share a position otherwise.
+  table.sort(all, function(a, b)
+    if a.lo ~= b.lo then return a.lo < b.lo end
+    return (a.hi - a.lo) < (b.hi - b.lo)
+  end)
+  local result, line = {}, 1
+  for _, edit in ipairs(all) do
+    for index = line, edit.lo - 1 do result[#result + 1] = base[index] end
+    vim.list_extend(result, edit.lines)
+    line = math.max(line, edit.hi)
+  end
+  for index = line, #base do result[#result + 1] = base[index] end
+  return result
+end
+
+-- A suggested resolution for one region (slice 4), or nil and why. Git
+-- conflicts on edits that touch or neighbour each other; this applies
+-- both sides' edits when no two of them change the same base lines (or
+-- insert at the same place), and an identical edit on both sides once.
+-- It is only ever a suggestion: `cm` takes it into the buffer.
+--
+-- Lines both sides start or end the region with may be one change or two:
+-- zdiff3 markers (`git help merge-file`) take them once, outside the
+-- region, where a plain diff of each side reads them as two edits, so the
+-- same conflict could be suggested with the line once from zdiff3 markers
+-- and twice from diff3 ones. When both readings give a merge and the two
+-- differ, there is no suggestion.
+local function suggest_with(region, base, algorithm)
+  local ours, theirs = region.ours, region.theirs
+  local merged, why = suggest_lines(base, ours, theirs, algorithm)
+  if not merged then return nil, why end
+  local head, tail = 0, 0
+  while head < #ours and head < #theirs and ours[head + 1] == theirs[head + 1] do head = head + 1 end
+  while tail < #ours - head and tail < #theirs - head and ours[#ours - tail] == theirs[#theirs - tail] do
+    tail = tail + 1
+  end
+  if head + tail > 0 then
+    local inner = suggest_lines(base, vim.list_slice(ours, head + 1, #ours - tail),
+      vim.list_slice(theirs, head + 1, #theirs - tail), algorithm)
+    if inner then
+      local other = vim.list_extend(vim.list_slice(ours, 1, head), inner)
+      vim.list_extend(other, vim.list_slice(ours, #ours - tail + 1, #ours))
+      if not vim.deep_equal(other, merged) then
+        return nil, "lines both sides add could be one change or two"
+      end
+    end
+  end
+  return merged
+end
+
+-- With repeated lines, which lines a diff pairs up is a choice, and a
+-- different (equally valid) pairing can give a different merge: base
+-- {a,c,a}, ours {a,a}, theirs {a,a,c,a1} keeps or drops the `c` ours
+-- deleted depending on the algorithm. A suggestion is offered only when
+-- every algorithm Git offers (`git help diff`: myers, patience, histogram;
+-- histogram is merge-ort's) agrees on it.
+local ALGORITHMS = { "histogram", "myers", "patience" }
+
+function M.suggest(region)
+  local base = region.base or region.derived_base
+  if not base then return nil, "Git gave no base for it" end
+  local first, first_why
+  for index, algorithm in ipairs(ALGORITHMS) do
+    local merged, why = suggest_with(region, base, algorithm)
+    if index == 1 then
+      first, first_why = merged, why
+    elseif (merged == nil) ~= (first == nil) or (merged and not vim.deep_equal(merged, first)) then
+      return nil, "the sides' edits line up differently depending on how they are diffed"
+    end
+  end
+  return first, first_why
+end
+
 local function same_sides(stage_region, live)
-  return vim.deep_equal(stage_region.ours, live.ours) and vim.deep_equal(stage_region.theirs, live.theirs)
+  if not (vim.deep_equal(stage_region.ours, live.ours) and vim.deep_equal(stage_region.theirs, live.theirs)) then
+    return false
+  end
+  -- diff3/zdiff3 markers carry the base, and two conflicts with the same
+  -- sides can differ there.
+  return not (live.base and stage_region.base) or vim.deep_equal(stage_region.base, live.base)
+end
+
+-- Merge-style markers carry no base. Once one of two conflicts with the
+-- same sides is resolved, the one left could be either, so a suggestion
+-- that differs between them is not offered.
+local function ambiguous_suggestion(stage_regions, live_regions, n)
+  local region = stage_regions[n]
+  local stage_twins, live_twins, differs = 0, 0, false
+  for _, other in ipairs(stage_regions) do
+    if same_sides(other, { ours = region.ours, theirs = region.theirs }) then
+      stage_twins = stage_twins + 1
+      if not vim.deep_equal(other.suggestion, region.suggestion) then differs = true end
+    end
+  end
+  for _, live in ipairs(live_regions) do
+    if not live.base and same_sides(region, live) then live_twins = live_twins + 1 end
+  end
+  return differs and live_twins > 0 and live_twins < stage_twins
 end
 
 -- Matches live marker regions onto the regions the stages re-merge into, in
@@ -128,11 +337,17 @@ function M.match(path, stage_regions, live_regions, choices)
       theirs = sides.theirs,
       base = sides.base,
       result_range = live and { live.start, live.finish } or nil,
+      suggestion = sides.suggestion,
+      no_suggestion = sides.no_suggestion,
       state = live and "unresolved" or (choices and choices[tostring(n)]) or "edited",
     }
   end
   for n, stage_region in ipairs(stage_regions) do
     items[n] = region_item(n, stage_region, matched[n])
+    if matched[n] and ambiguous_suggestion(stage_regions, live_regions, n) then
+      items[n].suggestion = nil
+      items[n].no_suggestion = "another conflict in this file has the same two sides"
+    end
   end
   for _, live in ipairs(extra) do
     items[#items + 1] = region_item(#items + 1, live, live)
@@ -180,55 +395,146 @@ function M.load(root, status, done)
       done(item)
       return
     end
-    item.regions = M.match(path, stage_regions, M.parse_markers(split_content(content)))
+    -- The stage side comes through vim.system's text mode, which turns
+    -- CRLF into LF (`:help vim.system()`); read the worktree the same way,
+    -- or CRLF markers ("=======\r") are never seen and every region looks
+    -- resolved.
+    item.regions = M.match(path, stage_regions,
+      M.parse_markers(split_content((content:gsub("\r\n", "\n"))), item.marker_size))
     item.total = #item.regions
     item.unresolved = 0
     for _, region in ipairs(item.regions) do
       if region.state == "unresolved" then item.unresolved = item.unresolved + 1 end
     end
     item.resolved = item.total - item.unresolved
+    item.suggested = 0
+    for _, region in ipairs(item.regions) do
+      if region.state == "unresolved" and region.suggestion then item.suggested = item.suggested + 1 end
+    end
     done(item)
   end
+  local function suggest(stage_regions)
+    for _, region in ipairs(stage_regions) do
+      region.suggestion, region.no_suggestion = M.suggest(region)
+    end
+    finish(stage_regions)
+  end
   local function merge(base)
+    local function merge_file(style, callback)
+      local args = { "merge-file", "--object-id", "-p", "-q", "--marker-size=" .. item.marker_size }
+      if style then args[#args + 1] = style end
+      vim.list_extend(args, { "-L", "ours", "-L", "base", "-L", "theirs", item.stages[2], base, item.stages[3] })
+      deps.run(root, args, callback)
+    end
     -- merge-file honors merge.conflictStyle, which decides how many
     -- regions there are (`merge` coalesces nearby conflicts that
     -- diff3/zdiff3 keep apart), so this agrees with what `git merge` wrote.
     -- Exit status is the conflict count, or >127 on error (binary files).
-    deps.run(root, { "merge-file", "--object-id", "-p", "-q", "-L", "ours", "-L", "base", "-L", "theirs",
-      item.stages[2], base, item.stages[3] }, function(result)
+    merge_file(nil, function(result)
       if result.code < 0 or result.code > 127 then
         if (result.stderr or ""):lower():find("binary", 1, true) then item.binary = true end
         finish(nil)
         return
       end
-      finish(M.parse_markers(split_content(result.stdout)))
+      local stage_regions = M.parse_markers(split_content(result.stdout), item.marker_size)
+      local needs_base = false
+      for _, region in ipairs(stage_regions) do
+        if not region.base then needs_base = true end
+      end
+      if not needs_base then
+        suggest(stage_regions)
+        return
+      end
+      merge_file("--diff3", function(diff3)
+        if diff3.code >= 0 and diff3.code <= 127 then
+          M.derive_bases(stage_regions, split_content(diff3.stdout), item.marker_size)
+        end
+        suggest(stage_regions)
+      end)
     end)
   end
-  deps.run(root, { "ls-files", "-u", "-z", "--", ":(literal)" .. path }, function(result)
-    if result.code ~= 0 then
-      finish(nil)
-      return
+  -- Marker length: the `conflict-marker-size` attribute (`git help
+  -- gitattributes`), 7 when unset. merge-file needs it passed explicitly,
+  -- and the worktree file was written with it.
+  item.marker_size = 7
+  deps.run(root, { "check-attr", "-z", "conflict-marker-size", "--", path }, function(attr)
+    local fields = vim.split(attr.stdout or "", "\0", { plain = true })
+    local size = attr.code == 0 and tonumber(fields[3] or "")
+    if size and size >= 1 then item.marker_size = math.floor(size) end
+    deps.run(root, { "ls-files", "-u", "-z", "--", ":(literal)" .. path }, function(result)
+      if result.code ~= 0 then
+        finish(nil)
+        return
+      end
+      item.stages = M.parse_unmerged(result.stdout, path)
+      if not item.stages[2] and not item.stages[3] then
+        item.missing = "both"
+      elseif not item.stages[2] then
+        item.missing = "ours"
+      elseif not item.stages[3] then
+        item.missing = "theirs"
+      end
+      if item.missing then
+        finish(nil)
+      elseif item.stages[1] then
+        merge(item.stages[1])
+      else
+        -- add/add: no common ancestor, so merge against the empty blob. Ask
+        -- Git for its id rather than hardcoding the SHA-1 one.
+        deps.run(root, { "hash-object", "-t", "blob", "--stdin" }, function(hashed)
+          if hashed.code ~= 0 then finish(nil) return end
+          merge(vim.trim(hashed.stdout or ""))
+        end, "")
+      end
+    end)
+  end)
+end
+
+-- Marks conflict rows whose resolution rerere replayed (slice 4). Such a
+-- file is still unmerged, has no markers left, and is missing from
+-- `git rerere remaining`. That lists the conflicted paths rerere recorded
+-- in MERGE_RR and did not resolve, hand-edited ones included -- but only
+-- recorded ones: with no MERGE_RR (rerere turned on after the merge, or
+-- `git rerere clear`) it lists nothing, and a hand resolution would look
+-- like rerere's. So rerere must be on -- rerere.enabled, or when unset an
+-- rr-cache directory (`git help config`) -- and MERGE_RR must exist; a
+-- replay drops its path from MERGE_RR but leaves the file. Output is raw
+-- paths, one per line, so a path containing a newline is never credited.
+local function mark_rerere(root, items, done)
+  local candidates = {}
+  for _, item in ipairs(items) do
+    if not item.path:find("\n", 1, true) and item.exists and not item.missing and not item.binary
+      and (item.total or 0) > 0 and item.unresolved == 0 then
+      candidates[#candidates + 1] = item
     end
-    item.stages = M.parse_unmerged(result.stdout, path)
-    if not item.stages[2] and not item.stages[3] then
-      item.missing = "both"
-    elseif not item.stages[2] then
-      item.missing = "ours"
-    elseif not item.stages[3] then
-      item.missing = "theirs"
-    end
-    if item.missing then
-      finish(nil)
-    elseif item.stages[1] then
-      merge(item.stages[1])
-    else
-      -- add/add: no common ancestor, so merge against the empty blob. Ask
-      -- Git for its id rather than hardcoding the SHA-1 one.
-      deps.run(root, { "hash-object", "-t", "blob", "--stdin" }, function(hashed)
-        if hashed.code ~= 0 then finish(nil) return end
-        merge(vim.trim(hashed.stdout or ""))
-      end, "")
-    end
+  end
+  if #candidates == 0 then return done() end
+  local function remaining()
+    deps.run(root, { "rerere", "remaining" }, function(result)
+      if result.code == 0 then
+        local listed = {}
+        for path in (result.stdout or ""):gmatch("[^\n]+") do listed[path] = true end
+        for _, item in ipairs(candidates) do
+          if not listed[item.path] then item.rerere = true end
+        end
+      end
+      done()
+    end)
+  end
+  local function exists(path, kind)
+    if path ~= "" and path:sub(1, 1) ~= "/" then path = vim.fs.joinpath(root, path) end
+    local stat = path ~= "" and vim.uv.fs_stat(path)
+    return stat and stat.type == kind
+  end
+  deps.run(root, { "config", "--type=bool", "--get", "rerere.enabled" }, function(config)
+    local value = vim.trim(config.stdout or "")
+    -- "false", or a value Git cannot read as a boolean: off.
+    if value ~= "true" and config.code ~= 1 then return done() end
+    deps.run(root, { "rev-parse", "--git-path", "rr-cache", "--git-path", "MERGE_RR" }, function(paths)
+      local lines = vim.split(paths.stdout or "", "\n", { plain = true })
+      local on = value == "true" or exists(lines[1] or "", "directory")
+      if paths.code == 0 and on and exists(lines[2] or "", "file") then remaining() else done() end
+    end)
   end)
 end
 
@@ -244,7 +550,7 @@ function M.annotate(root, items, done)
     M.load(root, status_item, function(loaded)
       for key, value in pairs(loaded) do status_item[key] = value end
       remaining = remaining - 1
-      if remaining == 0 then done() end
+      if remaining == 0 then mark_rerere(root, items, done) end
     end)
   end
 end
@@ -255,7 +561,12 @@ function M.describe(item)
   if item.missing == "ours" then return "deleted by us" end
   if item.missing == "theirs" then return "deleted by them" end
   if item.binary then return "binary" end
-  if item.total then return string.format("%d/%d", item.resolved, item.total) end
+  if item.rerere then return "resolved by rerere" end
+  if item.total then
+    local count = string.format("%d/%d", item.resolved, item.total)
+    if (item.suggested or 0) > 0 then count = count .. string.format(", %d suggested", item.suggested) end
+    return count
+  end
   return nil
 end
 
@@ -323,6 +634,7 @@ end
 local LABELS = {
   ours = "ours", theirs = "theirs", base = "base",
   both_ours_first = "ours + theirs", both_theirs_first = "theirs + ours",
+  suggested = "suggested merge",
 }
 
 -- Choices for regions whose markers came back (undo, or retyped by hand)
@@ -351,7 +663,7 @@ local function decorate(buffer)
   if not vim.api.nvim_buf_is_valid(buffer) then return end
   vim.api.nvim_buf_clear_namespace(buffer, namespace, 0, -1)
   local item = vim.b[buffer].currantgit_conflict
-  local live = M.parse_markers(vim.api.nvim_buf_get_lines(buffer, 0, -1, false))
+  local live = live_markers(buffer)
   local window = vim.fn.bufwinid(buffer)
   local cursor = window ~= -1 and vim.api.nvim_win_get_cursor(window)[1] or 0
   local function line(row, group, text, label_group)
@@ -387,6 +699,22 @@ local function decorate(buffer)
   end
   if not item then return end
   local choices, marks = prune_choices(buffer, item, live)
+  -- The region under the cursor shows its suggested merge (slice 4) as
+  -- virtual lines under its closing marker: a preview, never buffer text.
+  for _, region in ipairs(M.match(item.path, item.regions or {}, live, choices)) do
+    local range = region.result_range
+    if range and region.suggestion and region.state == "unresolved"
+      and cursor >= range[1] and cursor <= range[2] then
+      local preview = { { { "  cm takes the suggested merge:", "CurrantGitConflictResolvedLabel" } } }
+      for _, text in ipairs(region.suggestion) do
+        preview[#preview + 1] = { { "  │ " .. text, "CurrantGitConflictBase" } }
+      end
+      if #region.suggestion == 0 then
+        preview[#preview + 1] = { { "  │ (nothing: the region goes away)", "CurrantGitConflictBase" } }
+      end
+      vim.api.nvim_buf_set_extmark(buffer, namespace, range[2] - 1, 0, { virt_lines = preview, priority = 4200 })
+    end
+  end
   for key, state in pairs(choices) do
     local mark = marks[key] and vim.api.nvim_buf_get_extmark_by_id(buffer, resolved_namespace, marks[key], {})
     if mark and mark[1] then
@@ -415,7 +743,7 @@ end
 function M.regions(buffer)
   local item = vim.b[buffer].currantgit_conflict
   if not item then return {} end
-  local live = M.parse_markers(vim.api.nvim_buf_get_lines(buffer, 0, -1, false))
+  local live = live_markers(buffer)
   return M.match(item.path, item.regions or {}, live, vim.b[buffer].currantgit_conflict_choices)
 end
 
@@ -425,12 +753,19 @@ local CHOICES = {
   both_ours_first = function(region) return vim.list_extend(vim.deepcopy(region.ours), region.theirs) end,
   both_theirs_first = function(region) return vim.list_extend(vim.deepcopy(region.theirs), region.ours) end,
   base = function(region) return region.base end,
+  -- A copy: a table read back from vim.b may be an empty dict, not a list.
+  suggested = function(region) return region.suggestion and vim.list_slice(region.suggestion, 1) end,
 }
 
 -- Replaces the region (markers included) with the chosen side(s): one
 -- nvim_buf_set_lines call, so one `u` brings the markers back.
 function M.take(buffer, region, state)
   local lines = CHOICES[state](region)
+  if not lines and state == "suggested" then
+    vim.notify("CurrantGit: no suggested merge for this region: " .. (region.no_suggestion or "none found"),
+      vim.log.levels.WARN)
+    return false
+  end
   if not lines then
     vim.notify("CurrantGit: this region has no base (merge-style markers); gb shows the base file",
       vim.log.levels.WARN)
@@ -467,6 +802,7 @@ local function attach_pane(buffer, run_action)
     for lhs, id in pairs({
       co = "conflict.take_ours", ct = "conflict.take_theirs", cb = "conflict.take_both",
       cB = "conflict.take_both_theirs_first", c0 = "conflict.take_base",
+      cm = "conflict.take_suggestion",
     }) do
       vim.keymap.set("n", lhs, function()
         local region = M.current_region(buffer)
@@ -550,7 +886,7 @@ function M.open(status_item, root)
         vim.b[result].currantgit_conflict_choices = {}
         vim.b[result].currantgit_conflict_marks = {}
         vim.b[result].currantgit_root = root
-        local first = M.parse_markers(vim.api.nvim_buf_get_lines(result, 0, -1, false))[1]
+        local first = live_markers(result)[1]
         names.theirs = vim.trim(((first and first.theirs_label) or "") .. " " .. (names.theirs_sha or ""))
         if names.theirs == "" then names.theirs = nil end
         vim.wo.winhighlight = SIDE_HIGHLIGHT.result
@@ -640,7 +976,7 @@ function M.current_region(buffer)
   local window = vim.fn.bufwinid(buffer)
   if window == -1 then return nil end
   local line = vim.api.nvim_win_get_cursor(window)[1]
-  local live = M.parse_markers(vim.api.nvim_buf_get_lines(buffer, 0, -1, false))
+  local live = live_markers(buffer)
   for _, region in ipairs(M.match(item.path, item.regions, live, vim.b[buffer].currantgit_conflict_choices)) do
     local range = region.result_range
     if range and line >= range[1] and line <= range[2] then return region end
@@ -650,7 +986,7 @@ end
 local function jump_lines(buffer)
   if vim.b[buffer].currantgit_conflict_pane == "result" then
     local starts = {}
-    for _, region in ipairs(M.parse_markers(vim.api.nvim_buf_get_lines(buffer, 0, -1, false))) do
+    for _, region in ipairs(live_markers(buffer)) do
       starts[#starts + 1] = region.start
     end
     return starts
@@ -709,6 +1045,7 @@ function M.register(actions, open)
     { "conflict.take_both", "cb", "take both (ours first)", "both_ours_first" },
     { "conflict.take_both_theirs_first", "cB", "take both (theirs first)", "both_theirs_first" },
     { "conflict.take_base", "c0", "take base", "base" },
+    { "conflict.take_suggestion", "cm", "take the suggested merge", "suggested" },
   }) do
     actions.register({
       id = take[1],
