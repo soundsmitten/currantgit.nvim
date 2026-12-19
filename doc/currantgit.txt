@@ -108,11 +108,23 @@ commits (the count then reads `256+`). Detached HEAD shows none. Nothing is
 fetched: the sections compare with the remote-tracking refs as they are.
 
 <CR>                    On a commit row, open the commit (`commit.open`).
+=                       On a commit row, show the commit's diff under it,
+                        or hide it again (`commit.toggle_diff`), as
+                        Fugitive's `=` does. A merge shows its diff against
+                        the first parent. Its hunks are history: `s`, `u`,
+                        `-` and `X` do nothing on them. An expanded commit
+                        stays expanded through a refresh, and folds with its
+                        row.
+gp                      Jump to the first commit of the first "Unpushed"
+                        section, or with a [count] the [count]th, and open
+                        its fold (Fugitive's `gp`).
+gP                      The same for the first "Unpulled" section.
 
 The R rebase keys stay on the log (decision 0018): in status `R` restores a
 conflict.
 
-Differences from Fugitive: no sections on a detached HEAD; "Unpushed to *"
+Differences from Fugitive: `gp` and `gP` take a [count] of commits, not
+files; no sections on a detached HEAD; "Unpushed to *"
 appears with any remote configured (Fugitive wants `origin` or the push
 remote); hashes are 7 characters, not `%h`; `=` on a commit row does nothing
 (Fugitive shows its diff inline); exactly 256 commits reads `(256)`, not
