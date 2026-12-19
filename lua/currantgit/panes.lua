@@ -3,6 +3,14 @@
 -- per-side tints and the highlight palette they are mixed from.
 local M = {}
 
+-- Opens a file by its literal name: `:edit` + fnameescape() would split the
+-- command at a newline in the name (Git allows one), so pass the name as a
+-- command argument with file expansion (%, #) off. `cmd` is "edit" or
+-- "tabnew".
+function M.edit(cmd, path)
+  vim.api.nvim_cmd({ cmd = cmd, args = { path }, magic = { file = false } }, {})
+end
+
 local function hl_color(name, key)
   return vim.api.nvim_get_hl(0, { name = name, link = false })[key]
 end

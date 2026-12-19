@@ -879,7 +879,7 @@ function M.open(status_item, root)
     side_names(root, function(names)
     show_stage(root, item, 2, function(ours, ours_missing)
       show_stage(root, item, 3, function(theirs, theirs_missing)
-        vim.cmd("tabnew " .. vim.fn.fnameescape(root .. "/" .. item.path))
+        panes.edit("tabnew", root .. "/" .. item.path)
         local result = vim.api.nvim_get_current_buf()
         vim.b[result].currantgit_conflict = item
         vim.b[result].currantgit_conflict_pane = "result"

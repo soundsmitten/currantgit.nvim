@@ -86,7 +86,7 @@ function M.open(item, root, section)
       load_side(root, sides.new, function(new_lines)
         local new_buffer
         if sides.new.worktree then
-          vim.cmd("tabnew " .. vim.fn.fnameescape(root .. "/" .. item.path))
+          panes.edit("tabnew", root .. "/" .. item.path)
           new_buffer = vim.api.nvim_get_current_buf()
         else
           vim.cmd("tabnew")
