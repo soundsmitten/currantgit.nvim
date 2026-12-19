@@ -10,7 +10,8 @@ and `re` only while an operation is in progress (iteration 0034).
 
 ## Decision
 
-- The keys are `Ri`, `Rf`, `Ru`, `Rw`, `Rm` and `Rd`, on the log surface.
+- The keys are `Ri`, `Rf`, `Ru`, `Rp`, `Rw`, `Rm` and `Rd`, on the log
+  surface (`Rp` added in iteration 0042).
   `R` alone does nothing there. On status, `R` stays restore-conflict;
   status has no commit rows.
 - Each commit key rebases from the row's exact parent ID (or `--root`),
@@ -20,6 +21,9 @@ and `re` only while an operation is in progress (iteration 0034).
   ancestor of HEAD, or when repository buffers have unsaved edits.
 - They also refuse with no Neovim server, an operation in progress, a
   shallow boundary commit, or `Rd` on the only commit (iteration 0041).
+- `Ru` and `Rp` rebase onto the full ID Git resolves `@{upstream}` or
+  `@{push}` to when the key is pressed, and pass on Git's refusal when it
+  resolves none. CurrantGit never works out a push destination itself.
 - `Rw`, `Rm` and `Rd` set GIT_SEQUENCE_EDITOR for that one command to a
   shim that changes only the todo's first line, and only if it picks the
   row's commit; otherwise it exits 1 and Git starts nothing. The rest of

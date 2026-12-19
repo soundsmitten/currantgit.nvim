@@ -544,7 +544,7 @@ r                       Refresh this log with its original arguments and
 g?                      Open this help section.
 
                                                       *currantgit-log-rebase*
-Rebasing from a commit row. Fugitive's `ri`, `rf`, `ru`, `rw`, `rm` and `rd`,
+Rebasing from a commit row. Fugitive's `ri`, `rf`, `ru`, `rp`, `rw`, `rm` and `rd`,
 under `R`: `r` is refresh here, and an `r`-prefixed mapping would make it
 wait for 'timeoutlen' (docs/decisions/0018).
 
@@ -556,6 +556,14 @@ Rf                      Squash `fixup!`/`squash!` commits from the commit
                         `git rebase -i --autosquash <parent>`.
 Ru                      Interactive rebase onto the upstream
                         (`rebase.upstream`): `git rebase -i @{upstream}`.
+Rp                      Interactive rebase onto the push target
+                        (`rebase.push`): `git rebase -i @{push}`, the
+                        commits `git push` has not sent yet. In a triangular
+                        workflow (`remote.pushDefault` or
+                        `branch.<name>.pushRemote` names another remote)
+                        that differs from `Ru`. Behind the push target,
+                        the todo is `noop` and `:wq` fast-forwards to it, as
+                        `git rebase -i @{push}` does.
 Rw                      Reword the commit (`rebase.reword`); its message opens
                         in a split.
 Rm                      Stop at the commit to amend it (`rebase.edit`); status
@@ -573,6 +581,12 @@ branch, on the boundary commit of a shallow clone, when a merge commit lies
 between the commit and HEAD (a rebase would flatten it; use
 `:Git rebase -i --rebase-merges`), and `Rd` on the only commit. `Rd`
 re-checks after its prompt that the commit is still on HEAD.
+`Ru` and `Rp` take the commit Git names for `@{upstream}` or `@{push}` when
+the key is pressed, and refuse with Git's reason when it names none: a
+detached HEAD, no upstream, `push.default=nothing`, a remote-tracking branch
+never fetched or pruned, or a `simple` push Git cannot resolve to one branch (Git
+reports that for a triangular workflow even though `git push` works; set
+`push.default=current` or use `:Git rebase -i`).
 These keys run Git with `core.abbrev=no`, so a todo step is a full ID: a
 short ID can also be a branch name, and Git reads a todo word as a
 revision.

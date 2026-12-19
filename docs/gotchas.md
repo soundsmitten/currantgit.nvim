@@ -450,3 +450,20 @@ these, see [`decisions/`](decisions/).
   (`panes.edit`), which also stops `%` and `#` in a name from expanding.
   Buffer lines cannot hold a newline either (`nvim_buf_set_lines` errors),
   so a rendered path must be escaped for display and never parsed back.
+
+- **`@{push}` fails where `git push` succeeds: a `simple` push in a
+  triangular workflow.** With `push.default` unset (`simple`) and
+  `remote.pushDefault` or `branch.<name>.pushRemote` naming another remote,
+  `git push` pushes the branch to that remote, but `git rev-parse @{push}`
+  dies with "cannot resolve 'simple' push to a single destination" (Git
+  2.50.1): for `simple` it requires the push ref to equal the upstream.
+  With `push.default=current` it names `refs/remotes/<pushremote>/<branch>`.
+  A push ref that was never fetched fails as "ambiguous argument
+  '@{push}'". Don't recompute the destination; show Git's refusal.
+  Related, on the same version: with `push.default=upstream`, `@{push}` is
+  `@{upstream}` even when `remote.pushDefault` names another remote; with
+  no push remote it falls back to the upstream's remote; an upstream on
+  `.` fails ("has no local tracking branch"); and `rev-parse --verify -q`
+  on a missing tracking ref exits 1 silently. A tag or local branch named
+  `fork/main` wins over `refs/remotes/fork/main` for the short name, so
+  resolve `--symbolic-full-name` and use the full ID.

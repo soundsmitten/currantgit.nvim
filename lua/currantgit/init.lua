@@ -966,7 +966,7 @@ local function action_context(buffer)
       end)
     end,
     -- The R keys on a log row (docs/decisions/0018). `mode` is one of
-    -- interactive, autosquash, upstream, reword, edit, drop. Every
+    -- interactive, autosquash, upstream, push, reword, edit, drop. Every
     -- commit-specific mode rebases from the row's exact parent (or --root),
     -- and only when the commit is on HEAD and no merge would be flattened.
     rebase_from = function(item, mode)
@@ -1110,13 +1110,30 @@ local function action_context(buffer)
           refuse("could not find the repository's Git directory")
         elseif current then
           refuse(operation.describe(current) .. " is in progress; finish or abort it first")
-        elseif mode == "upstream" then
-          git({ "rev-parse", "--verify", "-q", "@{upstream}" }, function(result)
-            if result.code ~= 0 then
-              refuse("the current branch has no upstream")
+        elseif mode == "upstream" or mode == "push" then
+          -- Git resolves @{upstream}/@{push}; its reason is the refusal
+          -- (detached HEAD, push.default=nothing, a 'simple' push it cannot
+          -- name; docs/gotchas.md). The full ID it names now is what the
+          -- merge check and the rebase both use.
+          local expression = mode == "upstream" and "@{upstream}" or "@{push}"
+          git({ "rev-parse", "--symbolic-full-name", expression }, function(named)
+            local ref = vim.trim(named.stdout or "")
+            if named.code ~= 0 or not ref:match("^refs/") then
+              local reason = (named.stderr or ""):match("fatal: ([^\n]+)") or ("Git cannot resolve " .. expression)
+              if reason:find("ambiguous argument", 1, true) then
+                reason = expression .. " names a remote-tracking branch that does not exist here (never fetched, or pruned)"
+              end
+              refuse(reason)
               return
             end
-            no_merges("@{upstream}..HEAD", function() run({ "rebase", "-i", "@{upstream}" }) end)
+            git({ "rev-parse", "--verify", "-q", "--end-of-options", ref .. "^{commit}" }, function(resolved)
+              local target = vim.trim(resolved.stdout or "")
+              if resolved.code ~= 0 or not target:match("^%x+$") then
+                refuse(ref .. " is not a commit")
+                return
+              end
+              no_merges(target .. "..HEAD", function() run({ "rebase", "-i", target }) end)
+            end)
           end)
         else
           from_commit()
@@ -1790,14 +1807,14 @@ attach_log = function(buffer)
   vim.keymap.set("n", "<CR>", function() dispatch_current(buffer, "commit.open") end, {
     buffer = buffer, silent = true, desc = "Open commit",
   })
-  for _, key in ipairs({ "Ri", "Rf", "Ru", "Rw", "Rm", "Rd" }) do
+  for _, key in ipairs({ "Ri", "Rf", "Ru", "Rp", "Rw", "Rm", "Rd" }) do
     vim.keymap.set("n", key, function() dispatch_current_key(buffer, key) end, {
       buffer = buffer, silent = true, desc = "CurrantGit rebase",
     })
   end
   -- An unfinished R prefix would fall back to Replace mode after
   -- 'timeoutlen' and fail with E21 on this read-only buffer.
-  vim.keymap.set("n", "R", "<Nop>", { buffer = buffer, desc = "CurrantGit rebase keys (Ri Rf Ru Rw Rm Rd)" })
+  vim.keymap.set("n", "R", "<Nop>", { buffer = buffer, desc = "CurrantGit rebase keys (Ri Rf Ru Rp Rw Rm Rd)" })
   vim.keymap.set("n", "r", function() dispatch_current(buffer, "surface.refresh") end, {
     buffer = buffer, silent = true, desc = "Refresh log",
   })
@@ -3164,7 +3181,7 @@ function M.setup(opts)
       return true
     end,
   })
-  -- Fugitive's ri/rf/ru/rw/rm/rd, under R (docs/decisions/0018).
+  -- Fugitive's ri/rf/ru/rp/rw/rm/rd, under R (docs/decisions/0018).
   for _, spec in ipairs({
     { id = "rebase.interactive", key = "Ri", mode = "interactive", label = "rebase -i",
       desc = "interactive rebase from this commit" },
@@ -3201,6 +3218,20 @@ function M.setup(opts)
     end,
     run = function(context, item)
       context.rebase_from(item, "upstream")
+      return true
+    end,
+  })
+  actions.register({
+    id = "rebase.push",
+    label = "rebase push",
+    key = "Rp",
+    desc = "interactive rebase onto the push target",
+    applies_to = { "*" },
+    is_available = function(context)
+      return context and context.buffer and vim.b[context.buffer].currantgit_title == "log"
+    end,
+    run = function(context, item)
+      context.rebase_from(item, "push")
       return true
     end,
   })
