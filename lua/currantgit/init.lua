@@ -10,6 +10,7 @@ local diff_syntax = require("currantgit.diff_syntax")
 local git_editor = require("currantgit.git_editor")
 local git_log = require("currantgit.log")
 local git_branches = require("currantgit.branches")
+local git_worktrees = require("currantgit.worktrees")
 local panes = require("currantgit.panes")
 local navigation = require("currantgit.navigation")
 local operation = require("currantgit.operation")
@@ -22,6 +23,7 @@ local state = {
   command_log = {},
   log_request = 0,
   branches_request = 0,
+  worktrees_request = 0,
   status_request = 0,
   -- Status freshness (see watch_status_freshness): a counter bumped by each
   -- change event, the last bump per repository root and for all roots, and
@@ -43,6 +45,8 @@ local open_commit
 local open_log
 local open_branches
 local attach_branches
+local open_worktrees
+local attach_worktrees
 local open_diff_args
 local combined_hunk_patch
 local set_buffer
@@ -312,6 +316,7 @@ local HELP_TAGS = {
   status = "currantgit-status",
   log = "currantgit-log",
   branches = "currantgit-branches",
+  worktrees = "currantgit-worktrees",
   activity = "currantgit-activity",
 }
 
@@ -551,6 +556,8 @@ local function action_context(buffer)
       open_log(vim.b[buffer].currantgit_log_args, root)
     elseif vim.b[buffer].currantgit_title == "branches" then
       open_branches(root)
+    elseif vim.b[buffer].currantgit_title == "worktrees" then
+      open_worktrees(root)
     elseif vim.b[buffer].currantgit_title == "activity" then
       open_activity()
     else
@@ -949,6 +956,135 @@ local function action_context(buffer)
                 open_branches(root)
               end)
             end)
+          end)
+        end)
+      end)
+    end,
+    worktree_status = function(item)
+      open_status(item.path)
+    end,
+    remove_worktree = function(item)
+      local unsaved = {}
+      for _, entry in ipairs(repository_buffers(item.path)) do
+        if vim.bo[entry.buffer].modified then unsaved[#unsaved + 1] = entry.path end
+      end
+      if #unsaved > 0 then
+        vim.notify("CurrantGit: not removing " .. item.path .. ": unsaved changes in "
+          .. table.concat(unsaved, ", ") .. "; write or discard them first", vim.log.levels.WARN)
+        return
+      end
+      local where = item.branch and item.branch:gsub("^refs/heads/", "") or "detached"
+      vim.ui.select({ "Remove worktree", "Cancel" }, {
+        prompt = "Remove worktree " .. git_worktrees.display_path(item.path) .. " (" .. where
+          .. ")? Its directory is deleted, ignored files included; branches are kept.",
+      }, function(_, choice)
+        if choice ~= 1 then return end
+        -- Still the worktree the row shows, at the same HEAD and branch.
+        execute(vim.list_extend({ git_command() }, git_worktrees.arguments()), { cwd = root, text = true },
+          function(listing)
+            schedule(function()
+              local now
+              for _, other in ipairs(git_worktrees.parse(listing.stdout or "", root, "")) do
+                if other.path == item.path then now = other end
+              end
+              if listing.code ~= 0 or not now or now.head ~= item.head or now.branch ~= item.branch
+                or (now.locked ~= nil) ~= (item.locked ~= nil) then
+                vim.notify("CurrantGit: not removing " .. item.path
+                  .. ": it changed since the list was drawn; press r and try again", vim.log.levels.WARN)
+                return
+              end
+              -- Git deletes the directory recursively once `git status` in
+              -- it is clean, and a worktree inside an ignored directory is
+              -- not untracked there: it would go too, uncommitted work and
+              -- all (git 2.50.1, docs/gotchas.md).
+              local inside = (vim.uv.fs_realpath(item.path) or item.path) .. "/"
+              for _, other in ipairs(git_worktrees.parse(listing.stdout or "", root, "")) do
+                local where_other = vim.uv.fs_realpath(other.path) or other.path
+                if other.path ~= item.path and ((where_other .. "/"):sub(1, #inside) == inside
+                  or (other.path .. "/"):sub(1, #item.path + 1) == item.path .. "/") then
+                  vim.notify("CurrantGit: not removing " .. item.path .. ": worktree " .. other.path
+                    .. " is at or inside it", vim.log.levels.WARN)
+                  return
+                end
+              end
+              -- Git refuses a worktree with changes or a lock; that is the
+              -- user's to settle, so it is a warning, not a failure.
+              execute({ git_command(), "worktree", "remove", "--", item.path }, { cwd = root, text = true },
+                function(result)
+                  schedule(function()
+                    if result.code ~= 0 then
+                      vim.notify("CurrantGit: " .. vim.trim(result.stderr or "git worktree remove failed"),
+                        vim.log.levels.WARN)
+                      return
+                    end
+                    vim.notify("CurrantGit: removed worktree " .. item.path)
+                    mark_changed(root)
+                    open_worktrees(root)
+                  end)
+                end)
+            end)
+          end)
+      end)
+    end,
+    -- `git worktree add -- <path> [<branch>]`, the path relative to the
+    -- repository root as Git resolves it. Without a branch Git creates one
+    -- named after the directory.
+    --
+    -- `branch_item` is a local-branch row. `git worktree add` does not take
+    -- its <commit-ish> literally ("-" is @{-1}; a branch named HEAD is the
+    -- commit HEAD, detached; a deleted branch falls through to a tag of the
+    -- same name), so the name must pass check-ref-format unchanged and the
+    -- ref must still be the row's commit.
+    add_worktree = function(branch_item, after)
+      local branch = branch_item and branch_item.name
+      local default = "../" .. vim.fs.basename(root) .. "-" .. (branch and branch:gsub("/", "-") or "")
+      vim.ui.input({
+        prompt = branch and ("Worktree for " .. branch .. " at: ") or "New worktree at: ",
+        default = default,
+      }, function(path)
+        if not path or vim.trim(path) == "" then return end
+        -- Git gets no shell, so expand `~` here; `~user` is not expanded
+        -- and would become a directory literally named that.
+        if path == "~" or path:sub(1, 2) == "~/" then
+          path = vim.fs.normalize(path)
+        elseif path:sub(1, 1) == "~" then
+          vim.notify("CurrantGit: not adding " .. vim.inspect(path) .. ": only ~/ is expanded; give the full path",
+            vim.log.levels.WARN)
+          return
+        end
+        -- Without a branch Git runs `git branch <directory name> HEAD`, no
+        -- `--`: a directory "-D" ran `git branch -D HEAD` (git 2.50.1).
+        if not branch and vim.fs.basename((path:gsub("/+$", ""))):sub(1, 1) == "-" then
+          vim.notify("CurrantGit: not adding " .. path .. ": its directory name starts with \"-\","
+            .. " which Git would pass to git branch as an option", vim.log.levels.WARN)
+          return
+        end
+        local args = { git_command(), "worktree", "add", "--", path }
+        if branch then args[#args + 1] = branch end
+        local function add() execute(args, { cwd = root, text = true }, function(result)
+          schedule(function()
+            if result.code ~= 0 then
+              vim.notify("CurrantGit: " .. vim.trim(result.stderr or "git worktree add failed"), vim.log.levels.WARN)
+              return
+            end
+            local summary = vim.split(vim.trim(result.stderr or ""), "\n", { plain = true })[1]
+            vim.notify("CurrantGit: added worktree " .. path .. (summary and summary ~= "" and " (" .. summary .. ")" or ""))
+            mark_changed(root)
+            after()
+          end)
+        end) end
+        if not branch then
+          add()
+          return
+        end
+        execute({ git_command(), "check-ref-format", "--branch", branch }, { cwd = root, text = true }, function(check)
+          schedule(function()
+            if check.code ~= 0 or vim.trim(check.stdout or "") ~= branch then
+              vim.notify("CurrantGit: not adding a worktree for " .. vim.inspect(branch)
+                .. ": not a valid branch name for git worktree add", vim.log.levels.WARN)
+              return
+            end
+            context.ref_unchanged(branch_item, "adding a worktree for " .. branch, add)
           end)
         end)
       end)
@@ -1503,11 +1639,31 @@ attach_log = function(buffer)
   update_discovery(buffer)
 end
 
+attach_worktrees = function(buffer)
+  local map = function(lhs, rhs, desc)
+    vim.keymap.set("n", lhs, rhs, { buffer = buffer, silent = true, desc = desc })
+  end
+  for _, key in ipairs({ "<CR>", "X", "cn" }) do
+    map(key, function() dispatch_current_key(buffer, key) end, "CurrantGit")
+  end
+  map("r", function() dispatch_current(buffer, "surface.refresh") end, "Refresh worktrees")
+  map("g?", function() dispatch_current(buffer, "surface.help") end, "Worktrees help")
+  local group = vim.api.nvim_create_augroup("CurrantGitWorktrees" .. buffer, { clear = true })
+  vim.api.nvim_create_autocmd("CursorMoved", {
+    group = group, buffer = buffer,
+    callback = function()
+      local footer_start = vim.b[buffer].currantgit_footer_start
+      if type(footer_start) == "number" and vim.api.nvim_win_get_cursor(0)[1] >= footer_start then return end
+      update_discovery(buffer)
+    end,
+  })
+end
+
 attach_branches = function(buffer)
   local map = function(lhs, rhs, desc)
     vim.keymap.set("n", lhs, rhs, { buffer = buffer, silent = true, desc = desc })
   end
-  for _, key in ipairs({ "<CR>", "coo", "X", "cb", "=" }) do
+  for _, key in ipairs({ "<CR>", "coo", "X", "cb", "cw", "=" }) do
     map(key, function() dispatch_current_key(buffer, key) end, "CurrantGit")
   end
   map("r", function() dispatch_current(buffer, "surface.refresh") end, "Refresh branches")
@@ -1578,7 +1734,7 @@ set_buffer = function(lines, items, title, line_items, root, fold_levels, highli
   vim.b[buffer].currantgit_fold_levels = fold_levels or {}
   vim.b[buffer].currantgit_root = root
   vim.b[buffer].currantgit_title = title
-  if title == "status" or title == "log" or title == "activity" or title == "branches" then
+  if title == "status" or title == "log" or title == "activity" or title == "branches" or title == "worktrees" then
     vim.b[buffer].currantgit_footer_start = #lines
   end
   if title == "status" then
@@ -1595,7 +1751,7 @@ set_buffer = function(lines, items, title, line_items, root, fold_levels, highli
     end
     vim.b[buffer].currantgit_expanded = (status_extra and status_extra.expanded) or {}
   end
-  if title == "branches" then apply_status_highlights(buffer, highlights) end
+  if title == "branches" or title == "worktrees" then apply_status_highlights(buffer, highlights) end
   local expr_folds = title == "status" or title == "diff" or title == "activity" or title == "branches"
   vim.wo.foldmethod = expr_folds and "expr" or "manual"
   -- Activity rows are their own fold heading: an empty 'foldtext' shows the
@@ -1614,6 +1770,8 @@ set_buffer = function(lines, items, title, line_items, root, fold_levels, highli
     attach_log(buffer)
   elseif title == "branches" then
     attach_branches(buffer)
+  elseif title == "worktrees" then
+    attach_worktrees(buffer)
   elseif title == "activity" then
     attach_activity(buffer)
   end
@@ -1741,6 +1899,54 @@ open_branches = function(root, mods)
           if item and item.kind == "local-branch" and first == 1 then first = line end
         end
         vim.api.nvim_win_set_cursor(0, { first, 0 })
+        navigation.visit(0)
+      end
+      update_discovery(buffer)
+    end)
+  end)
+end
+
+open_worktrees = function(root, mods)
+  local error_message
+  if not root then root, error_message = repository_root() end
+  if not root then
+    vim.notify("CurrantGit: " .. error_message, vim.log.levels.ERROR)
+    return
+  end
+  local origin = vim.api.nvim_get_current_buf()
+  local window = vim.api.nvim_get_current_win()
+  local refreshing = vim.b[origin].currantgit_title == "worktrees" and vim.b[origin].currantgit_root == root
+  local selected = refreshing and current_item(origin)
+  local view = refreshing and vim.fn.winsaveview()
+  state.worktrees_request = state.worktrees_request + 1
+  local request = state.worktrees_request
+  execute(vim.list_extend({ git_command() }, git_worktrees.arguments()), { cwd = root, text = true }, function(result)
+    schedule(function()
+      if request ~= state.worktrees_request or not vim.api.nvim_win_is_valid(window)
+        or vim.api.nvim_get_current_win() ~= window
+        or vim.api.nvim_win_get_buf(window) ~= origin then return end
+      if result.code ~= 0 then
+        vim.notify("CurrantGit: " .. (result.stderr or "git worktree list failed"), vim.log.levels.ERROR)
+        return
+      end
+      local items = git_worktrees.parse(result.stdout or "", root, vim.uv.fs_realpath(root) or root)
+      local lines, line_items, highlights = git_worktrees.render(items)
+      navigation.update(0)
+      local buffer = set_buffer(lines, items, "worktrees", line_items, root, nil, highlights, mods)
+      local target
+      for line, item in pairs(line_items) do
+        if (selected and item.id == selected.id) or (not selected and item.current) then target = line end
+      end
+      if view then
+        if target then
+          view.topline = math.max(1, view.topline + target - view.lnum)
+          view.lnum = target
+        end
+        view.lnum = math.min(view.lnum, #lines)
+        vim.fn.winrestview(view)
+        navigation.update(0)
+      else
+        vim.api.nvim_win_set_cursor(0, { target or 1, 0 })
         navigation.visit(0)
       end
       update_discovery(buffer)
@@ -2485,6 +2691,8 @@ function M.git(args, mods)
     open_log(args, nil, mods)
   elseif args[1] == "branch" and #args == 1 then
     open_branches(nil, mods)
+  elseif args[1] == "worktree" and #args == 1 then
+    open_worktrees(nil, mods)
   else
     run_git(args, mods)
   end
@@ -2660,6 +2868,60 @@ function M.setup(opts)
     applies_to = { "local-branch", "remote-branch" },
     run = function(context, item)
       context.create_branch(item)
+      return true
+    end,
+  })
+  actions.register({
+    id = "branch.worktree",
+    label = "worktree",
+    key = "cw",
+    desc = "check the branch out in a new worktree",
+    applies_to = { "local-branch" },
+    is_available = function(_, item) return item and not item.head and not item.elsewhere end,
+    run = function(context, item)
+      context.add_worktree(item, function() open_branches(context.root) end)
+      return true
+    end,
+  })
+  -- The worktree surface (`:Git worktree`). Fugitive has none.
+  actions.register({
+    id = "worktree.status",
+    label = "status",
+    key = "<CR>",
+    desc = "open this worktree's status",
+    applies_to = { "worktree" },
+    is_available = function(_, item) return item and not item.bare and not item.missing end,
+    run = function(context, item)
+      context.worktree_status(item)
+      return true
+    end,
+  })
+  actions.register({
+    id = "worktree.remove",
+    label = "remove",
+    key = "X",
+    desc = "remove the worktree, after confirming",
+    applies_to = { "worktree" },
+    is_available = function(_, item)
+      return item and not item.main and not item.current and not item.locked and not item.prunable
+        and not item.bare and not item.missing
+    end,
+    run = function(context, item)
+      context.remove_worktree(item)
+      return true
+    end,
+  })
+  actions.register({
+    id = "worktree.add",
+    label = "new worktree",
+    key = "cn",
+    desc = "add a worktree (Git names its branch after the directory)",
+    applies_to = { "*" },
+    is_available = function(context)
+      return context and context.buffer and vim.b[context.buffer].currantgit_title == "worktrees"
+    end,
+    run = function(context)
+      context.add_worktree(nil, function() open_worktrees(context.root) end)
       return true
     end,
   })

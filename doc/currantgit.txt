@@ -11,6 +11,7 @@ OPERATIONS                                            |currantgit-operations|
 DIFF SPLIT                                            |currantgit-diff-split|
 LOG                                                          |currantgit-log|
 BRANCHES                                                |currantgit-branches|
+WORKTREES                                              |currantgit-worktrees|
 CONFIGURATION                                      |currantgit-configuration|
 NAVIGATION                                            |currantgit-navigation|
 ACTIONS                                                  |currantgit-actions|
@@ -27,6 +28,8 @@ COMMANDS                                                        *currantgit-comm
 :Git log                  Open the read-only commit log (latest 50 commits).
 :Git branch               Open the branch surface. With any argument,
                           `:Git branch ...` runs Git unchanged.
+:Git worktree             Open the worktree surface. With any argument,
+                          `:Git worktree ...` runs Git unchanged.
 :GitActivity              Open the optional read-only Git command activity log.
 :Git {args}               Run an arbitrary Git command and display its output
                           in a CurrantGit command surface.
@@ -56,6 +59,9 @@ Section headings include their current item count, while the item identity and
 available actions remain attached to the item below the heading. On a clean
 repository the "Changes" heading and its sections are omitted entirely rather
 than shown with a zero count.
+
+A path that contains a newline (Git allows one) is shown with `\n` in its
+place, since a buffer line cannot hold one; actions still use the real path.
 
 Status keeps itself current the way fugitive's does. Writing a file inside
 the repository (|BufWritePost|), running a shell command (|ShellCmdPost|), or
@@ -602,12 +608,72 @@ cb                      Create a branch at the row (`branch.create`), named at
                         would on the command line. A name Git rejects is
                         refused; so is a name Git would expand into another
                         (`@{-1}x` means "<previous branch>x").
+cw                      Check the branch out in a new worktree
+                        (`branch.worktree`): `git worktree add -- <path>
+                        <name>`, the path asked for at a prompt (default
+                        `../<repository>-<branch>`, relative to the
+                        repository root). Not offered on the current branch
+                        or one checked out elsewhere. Git does not read
+                        <name> literally (`-` is the previous branch, a
+                        branch named `HEAD` is the commit HEAD), so a name
+                        that fails `git check-ref-format --branch` unchanged
+                        is refused, and so is a branch that moved or went
+                        since the list was drawn. See |currantgit-worktrees|.
 =                       Fold or unfold the section under the cursor.
 r                       Refresh. The cursor stays on its branch.
 g?                      Open this help section.
 
 Not covered here: renaming, upstream changes, pushing, fetching. Use
 `:Git branch -m`, `:Git branch -u`, `:Git push` and friends.
+
+===============================================================================
+WORKTREES                                                 *currantgit-worktrees*
+
+`:Git worktree` with no arguments lists the repository's worktrees
+(|git-worktree|, `git worktree list --porcelain -z`): >
+
+  Worktrees
+
+  * ~/src/app         a3f490b  [main]  main worktree
+    ~/src/app-feat    a3f490b  [feat]
+    ~/src/app-det     a3f490b  (detached)
+    ~/src/app-locked  a3f490b  [lk]  locked: on usb
+    ~/src/app-gone    a3f490b  [gone]  prunable: gitdir file points to
+<
+`*` is the worktree this surface was opened from. Each row is a `worktree`
+item with the identity `worktree:<path>` and keeps the path, HEAD, branch,
+and lock and prune state. Fugitive has no worktree buffer; this is new.
+
+<CR>                    Open that worktree's status (`worktree.status`). The
+                        status surface then acts on that worktree.
+X                       Remove the worktree (`worktree.remove`), after
+                        confirming: `git worktree remove -- <path>`. Its
+                        directory is deleted; its branch is kept. Not offered
+                        on the main worktree, this one, a locked, prunable or
+                        missing one. Refused while a buffer under it has
+                        unsaved changes, and if the row's HEAD, branch or
+                        lock changed since it was drawn, or if another
+                        worktree is at or inside its directory (Git would
+                        delete that one too when it sits in an ignored
+                        directory). Git refuses a worktree with modified or
+                        untracked files; that refusal is shown and nothing
+                        is removed. Ignored files are not a reason for Git
+                        to refuse: they are deleted with the directory.
+                        There is no force: use
+                        `:Git worktree remove --force {path}`.
+cn                      Add a worktree (`worktree.add`) at a path asked for at
+                        a prompt (default `../<repository>-`), relative to the
+                        repository root: `git worktree add -- <path>`. Git
+                        creates a branch named after the directory, at HEAD.
+                        A directory name starting with "-" is refused: Git
+                        passes it to `git branch` as an option.
+                        A leading `~/` is your home directory; `~user/` is
+                        refused rather than created literally.
+r                       Refresh. The cursor stays on its worktree.
+g?                      Open this help section.
+
+Prunable worktrees (their directory is gone) are cleaned up with
+`:Git worktree prune`; locks with `:Git worktree unlock {path}`.
 
 ===============================================================================
 CONFIGURATION                                           *currantgit-configuration*
