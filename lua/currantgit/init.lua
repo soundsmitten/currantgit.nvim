@@ -14,6 +14,7 @@ local git_worktrees = require("currantgit.worktrees")
 local panes = require("currantgit.panes")
 local navigation = require("currantgit.navigation")
 local operation = require("currantgit.operation")
+local tracking = require("currantgit.tracking")
 local rpc = require("currantgit.rpc")
 
 local state = {
@@ -2371,7 +2372,7 @@ local function display_path(path)
   return (path:gsub("\n", "\\n"))
 end
 
-local function render_status_body(header, branch, sections, items, expanded, op)
+local function render_status_body(header, branch, sections, items, expanded, op, commit_sections)
   local ui = config.get().ui
   local lines = { header }
   local line_items = {}
@@ -2525,6 +2526,37 @@ local function render_status_body(header, branch, sections, items, expanded, op)
     lines[#lines + 1] = ""
     fold_levels[#lines] = "<1"
   end
+  -- Fugitive's Unpushed/Unpulled sections (lua/currantgit/tracking.lua):
+  -- commit rows, one fold per section.
+  for _, commits in ipairs(commit_sections or {}) do
+    if #lines > 0 and lines[#lines] ~= "" then
+      lines[#lines + 1] = ""
+      fold_levels[#lines] = 0
+    end
+    local node = {
+      id = commits.id,
+      kind = "section",
+      section_kind = commits.kind,
+      label = commits.label,
+      count = #commits.items,
+      capabilities = { "collapse" },
+    }
+    section_nodes[#section_nodes + 1] = node
+    local count = tostring(#commits.items) .. (commits.overflow and "+" or "")
+    lines[#lines + 1] = ("%s (%s)"):format(commits.label, count)
+    highlight(#lines, 0, #commits.label, "CurrantGitHeading")
+    highlight(#lines, #commits.label + 1, #lines[#lines], "CurrantGitCount")
+    line_items[#lines] = node
+    fold_levels[#lines] = ">1"
+    for _, item in ipairs(commits.items) do
+      lines[#lines + 1] = item.commit:sub(1, 7) .. " " .. item.subject:gsub("%c", " ")
+      highlight(#lines, 0, 7, "CurrantGitBlameHash")
+      line_items[#lines] = item
+      fold_levels[#lines] = 1
+    end
+    lines[#lines + 1] = ""
+    fold_levels[#lines] = "<1"
+  end
   lines[#lines + 1] = ""
   fold_levels[#lines] = 0
   return lines, line_items, fold_levels, section_nodes, highlights, item_sections, diff_regions
@@ -2566,7 +2598,8 @@ local function rerender_status(buffer)
   local window = vim.fn.bufwinid(buffer)
   local cursor = window ~= -1 and vim.api.nvim_win_get_cursor(window)
   local lines, line_items, fold_levels, section_nodes, highlights, item_sections, diff_regions =
-    render_status_body(parsed.header, parsed.branch, parsed.sections, parsed.items, expanded, parsed.operation)
+    render_status_body(parsed.header, parsed.branch, parsed.sections, parsed.items, expanded, parsed.operation,
+      parsed.commit_sections)
   set_buffer(lines, parsed.items, "status", line_items, parsed.root, fold_levels, highlights, nil, {
     item_sections = item_sections,
     diff_regions = diff_regions,
@@ -2724,6 +2757,70 @@ with_git_dir = function(root, callback)
   end)
 end
 
+-- The commits for Fugitive's Unpushed/Unpulled sections. Only on a
+-- branch; a ref Git cannot resolve, or a log that fails (an unborn HEAD),
+-- just has no section.
+local function load_commit_sections(root, callback)
+  local function git(args, done)
+    execute(vim.list_extend({ git_command() }, args), { cwd = root, text = true }, function(result)
+      schedule(function() done(result) end)
+    end)
+  end
+  local function resolve(expression, done)
+    git({ "rev-parse", "--symbolic-full-name", expression }, function(result)
+      local ref = vim.trim(result.stdout or "")
+      done(result.code == 0 and ref:match("^refs/[^\n]+$") and ref or nil)
+    end)
+  end
+  -- for-each-ref always succeeds, so a repository without an upstream
+  -- logs no failed command on every render. %(upstream)/%(push) are empty
+  -- exactly when @{upstream}/@{push} cannot resolve (checked on 2.50.1);
+  -- rev-parse stays the authority for the rest. No `*` row: detached or
+  -- unborn HEAD, no sections.
+  git({ "for-each-ref", "--format=%(HEAD)%00%(upstream)%00%(push)", "refs/heads" }, function(heads)
+    local configured
+    for line in (heads.code == 0 and heads.stdout or ""):gmatch("[^\n]+") do
+      local current, upstream_name, push_name = line:match("^(.)%z([^%z]*)%z([^%z]*)$")
+      if current == "*" then configured = { upstream = upstream_name ~= "", push = push_name ~= "" } end
+    end
+    if not configured then
+      callback({})
+      return
+    end
+    local function maybe_resolve(wanted, expression, done)
+      if wanted then resolve(expression, done) else done(nil) end
+    end
+    maybe_resolve(configured.upstream, "@{upstream}", function(upstream)
+      maybe_resolve(configured.push, "@{push}", function(push)
+        local function collect(has_remotes)
+          local ranges = tracking.ranges(upstream, push, has_remotes)
+          local found = {}
+          local function next_range(index)
+            local range = ranges[index]
+            if not range then
+              callback(found)
+              return
+            end
+            git(tracking.command(range), function(result)
+              local commits = result.code == 0 and tracking.section(range, result.stdout, root)
+              if commits then found[#found + 1] = commits end
+              next_range(index + 1)
+            end)
+          end
+          next_range(1)
+        end
+        if upstream or push then
+          collect(false)
+          return
+        end
+        git({ "remote" }, function(result)
+          collect(result.code == 0 and vim.trim(result.stdout or "") ~= "")
+        end)
+      end)
+    end)
+  end)
+end
+
 open_status = function(root, mods)
   local error_message
   if not root then
@@ -2764,13 +2861,16 @@ open_status = function(root, mods)
           if request ~= state.status_request then return end
           name_operation(root, operation.read(git_dir), function(op)
           if request ~= state.status_request then return end
+          load_commit_sections(root, function(commit_sections)
+          if request ~= state.status_request then return end
           local lines, line_items, fold_levels, section_nodes, highlights, item_sections, diff_regions =
-            render_status_body(header, branch, sections, items, expanded, op)
+            render_status_body(header, branch, sections, items, expanded, op, commit_sections)
           local buffer = set_buffer(lines, items, "status", line_items, root, fold_levels, highlights, mods, {
             item_sections = item_sections,
             diff_regions = diff_regions,
             expanded = expanded,
-            parsed = { header = header, branch = branch, sections = sections, items = items, root = root, operation = op },
+            parsed = { header = header, branch = branch, sections = sections, items = items, root = root, operation = op,
+              commit_sections = commit_sections },
           })
           -- Invalidate any single-item expand fetch still in flight from
           -- before this refresh landed -- see rerender_status's comment.
@@ -2778,6 +2878,7 @@ open_status = function(root, mods)
           vim.b[buffer].currantgit_status_tick = seen_tick
           state.status_pending_tick = nil
           vim.b.currantgit_sections = section_nodes
+          end)
           end)
           end)
         end)

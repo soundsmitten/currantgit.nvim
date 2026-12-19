@@ -35,6 +35,8 @@ and `re` only while an operation is in progress (iteration 0034).
 - A deliberate difference from Fugitive, documented in
   `:help currantgit-log-rebase`.
 - `--rebase-merges` and other options stay on `:Git rebase`.
+- Status's Unpushed/Unpulled commit rows (iteration 0043) offer only
+  `<CR>`: in status `R` is restore-conflict, so the R keys stay on the log.
 
 ## Revisit if
 
