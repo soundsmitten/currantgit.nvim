@@ -477,3 +477,20 @@ these, see [`decisions/`](decisions/).
   and its `%(upstream)`/`%(push)` are empty exactly when `@{upstream}`/
   `@{push}` cannot resolve. They are not empty for a ref that was pruned or
   never fetched, so resolve with rev-parse after them.
+
+- **The cursor can sit on a hidden line inside a closed fold.**
+  `nvim_win_get_cursor()` and `line('.')` give the real line, not the
+  fold's first line, after `zc` closes a fold around the cursor or a
+  re-render moves lines under it (Neovim 0.12). An action that reads the
+  item from the cursor line then targets a row the user cannot see. Resolve
+  it with `foldclosed()` first (`cursor_row`). Also: a buffer variable
+  cannot hold a string with a NUL, and a sparse list read back from `b:`
+  has `vim.NIL` in its gaps, not `nil`.
+
+- **`bufwinid()` is the first window in the tab showing the buffer, not
+  the current one.** With status in two splits, reading the cursor through
+  `bufwinid()` acted on the other window's row: `s` staged a file the user
+  was not on. Prefer the current window when it shows the buffer
+  (`surface_window`). Folds are per window too: replacing a buffer's lines
+  reopens folds in every window on it, so each is snapshotted.
+  `nvim_win_call()` returns one value; wrap several in a table.

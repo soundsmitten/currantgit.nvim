@@ -18,6 +18,7 @@ local tracking = require("currantgit.tracking")
 local rpc = require("currantgit.rpc")
 
 local state = {
+  closed_folds = {},
   configured = false,
   opts = {},
   errors = {},
@@ -254,6 +255,43 @@ local function is_currantgit_buffer(buffer)
   return vim.api.nvim_buf_is_valid(buffer) and type(vim.b[buffer].currantgit_line_items) == "table"
 end
 
+-- The window whose cursor an action on `buffer` reads: the current one when
+-- it shows `buffer` (the same surface can be open in two windows, each with
+-- its own cursor and folds), else the first window that does.
+local function surface_window(buffer)
+  if vim.api.nvim_win_get_buf(0) == buffer then return vim.api.nvim_get_current_win() end
+  return vim.fn.bufwinid(buffer)
+end
+
+-- The row an action under the cursor means: the visible one. Inside a
+-- closed fold the cursor's line can be a hidden row (a refresh shifted
+-- lines under it, or `zc` closed a fold around it); the fold's first line
+-- is what the user sees there. That line stands for the whole fold only
+-- when the fold is its own (a ">N" start: a heading, a file with its inline
+-- diff, a hunk) or every row in it is the same item (a hunk's body). A fold
+-- Vim makes of a run of sibling rows (`zc` on a file row folds the
+-- section's file rows, heading left open) is no one item: nil, no row.
+local function same_item(left, right)
+  return type(left) == "table" and type(right) == "table" and left.kind == right.kind and left.id == right.id
+    and left.mode == right.mode and left.path == right.path
+end
+
+local function cursor_row(window, buffer)
+  local line = vim.api.nvim_win_get_cursor(window)[1]
+  -- nvim_win_call returns one value.
+  local start, finish = unpack(vim.api.nvim_win_call(window, function()
+    return { vim.fn.foldclosed(line), vim.fn.foldclosedend(line) }
+  end))
+  if start == -1 then return line end
+  local level = (vim.b[buffer].currantgit_fold_levels or {})[start]
+  if type(level) == "string" and level:sub(1, 1) == ">" then return start end
+  local line_items = vim.b[buffer].currantgit_line_items or {}
+  for row = start + 1, finish do
+    if not same_item(line_items[start], line_items[row]) then return nil end
+  end
+  return start
+end
+
 local function current_item(buffer)
   if not is_currantgit_buffer(buffer) then
     return nil
@@ -263,12 +301,12 @@ local function current_item(buffer)
   -- and window 0's cursor belongs to whatever buffer is currently focused,
   -- which need not be `buffer` when it's shown in a background split or not
   -- shown at all.
-  local window = vim.fn.bufwinid(buffer)
+  local window = surface_window(buffer)
   if window == -1 then
     return nil
   end
-  local line = vim.api.nvim_win_get_cursor(window)[1]
-  local item = vim.b[buffer].currantgit_line_items[line]
+  local line = cursor_row(window, buffer)
+  local item = line and vim.b[buffer].currantgit_line_items[line]
   return type(item) == "table" and item or nil
 end
 
@@ -1870,6 +1908,88 @@ attach_branches = function(buffer)
   })
 end
 
+-- Closed folds survive a re-render (docs/iterations/0044). A fold is
+-- remembered by what it folds, never its line: a hunk by its text (hunk
+-- IDs are positions, and staging one renumbers the rest), anything else by
+-- item ID and the status section of its row (a file can be in two).
+local function fold_key(item, section)
+  if type(item) ~= "table" then return nil end
+  if item.kind == "hunk" and type(item.patch) == "string" then
+    local header = item.patch:sub(1, 2) == "@@" and 1 or item.patch:find("\n@@", 1, true)
+    local body = header and item.patch:find("\n", header + 1, true)
+    -- The last hunk's patch also holds the diff's trailing blank line:
+    -- without trimming it, a hunk's key would change when it becomes last.
+    return table.concat({ "hunk", tostring(item.mode), tostring(item.path),
+      ((body and item.patch:sub(body + 1) or item.patch):gsub("\n+$", "")) }, "\0")
+  end
+  -- Read back from a buffer variable, a gap in a list is vim.NIL.
+  if type(item.id) ~= "string" then return nil end
+  return item.id .. "\0" .. (type(section) == "string" and section or "")
+end
+
+-- The fold key of every row that has one. Two hunks with the same text
+-- (one change made in two copies of a block) are told apart by their order;
+-- every row of a hunk holds its own copy of it, so each key is computed once.
+local function row_keys(buffer)
+  local line_items = vim.b[buffer].currantgit_line_items or {}
+  local sections = vim.b[buffer].currantgit_item_sections or {}
+  local keys, hunk_keys, twins = {}, {}, {}
+  for line = 1, vim.api.nvim_buf_line_count(buffer) do
+    local item = line_items[line]
+    if type(item) == "table" and item.kind == "hunk" then
+      local identity = table.concat({ tostring(item.mode), tostring(item.path), tostring(item.id) }, "\0")
+      if hunk_keys[identity] == nil then
+        local key = fold_key(item)
+        if key then twins[key] = (twins[key] or 0) + 1 end
+        hunk_keys[identity] = key and (key .. "\0" .. twins[key]) or false
+      end
+      keys[line] = hunk_keys[identity] or nil
+    else
+      keys[line] = fold_key(item, sections[line])
+    end
+  end
+  return keys
+end
+
+-- The keys of the closed folds in `window`, which shows `buffer`. A fold
+-- closed inside another closed fold cannot be seen, and is not kept.
+local function closed_fold_keys(buffer, window)
+  local keys = {}
+  vim.api.nvim_win_call(window, function()
+    if vim.wo.foldmethod ~= "expr" then return end
+    local rows = row_keys(buffer)
+    local line, count = 1, vim.api.nvim_buf_line_count(buffer)
+    while line <= count do
+      if vim.fn.foldclosed(line) == line then
+        if rows[line] then keys[rows[line]] = true end
+        line = vim.fn.foldclosedend(line)
+      end
+      line = line + 1
+    end
+  end)
+  return keys
+end
+
+-- Closes again, in the current window, every fold that starts on a row
+-- whose key was closed: innermost first, so an outer fold closes over it.
+local function close_folds(buffer, keys)
+  if not keys or next(keys) == nil then return end
+  local fold_levels = vim.b[buffer].currantgit_fold_levels or {}
+  local rows = row_keys(buffer)
+  local starts = {}
+  for line = 1, vim.api.nvim_buf_line_count(buffer) do
+    local level = fold_levels[line]
+    local depth = type(level) == "string" and level:sub(1, 1) == ">" and tonumber(level:sub(2))
+    if depth and rows[line] and keys[rows[line]] then
+      starts[#starts + 1] = { line = line, depth = depth }
+    end
+  end
+  table.sort(starts, function(a, b) return a.depth > b.depth end)
+  for _, start in ipairs(starts) do
+    pcall(vim.cmd, start.line .. "foldclose")
+  end
+end
+
 set_buffer = function(lines, items, title, line_items, root, fold_levels, highlights, mods, status_extra)
   local name = "currantgit://" .. title
   local buffer = vim.fn.bufnr(name)
@@ -1886,7 +2006,11 @@ set_buffer = function(lines, items, title, line_items, root, fold_levels, highli
   -- widens the search to every tab instead of skipping reuse).
   local existing_window
   if reused_buffer then
-    if mods:find("tab", 1, true) then
+    if vim.api.nvim_win_get_buf(0) == buffer then
+      -- Already in a window on it (it may be open in more than one):
+      -- re-render here, not in whichever window bufwinid() finds first.
+      existing_window = vim.api.nvim_get_current_win()
+    elseif mods:find("tab", 1, true) then
       existing_window = vim.fn.win_findbuf(buffer)[1]
     else
       local window = vim.fn.bufwinid(buffer)
@@ -1907,6 +2031,20 @@ set_buffer = function(lines, items, title, line_items, root, fold_levels, highli
     -- (docs/decisions/0015).
     vim.cmd(mods .. " split")
     vim.w.currantgit_split = true
+  end
+  local keeps_folds = title == "status" or title == "diff" or title == "branches"
+  -- From this window if it shows the surface; otherwise from when it was
+  -- last left (the BufLeave snapshot below). Lua-side: a key can hold a NUL,
+  -- which a buffer variable cannot.
+  local closed_folds, other_windows = nil, {}
+  if keeps_folds and reused_buffer then
+    closed_folds = vim.api.nvim_win_get_buf(0) == buffer and closed_fold_keys(buffer, 0)
+      or state.closed_folds[buffer]
+    -- Folds are per window: replacing the lines reopens them in every
+    -- other window on this buffer too.
+    for _, window in ipairs(vim.fn.win_findbuf(buffer)) do
+      if window ~= vim.api.nvim_get_current_win() then other_windows[window] = closed_fold_keys(buffer, window) end
+    end
   end
   remember_origin()
   vim.api.nvim_set_current_buf(buffer)
@@ -1952,6 +2090,22 @@ set_buffer = function(lines, items, title, line_items, root, fold_levels, highli
     vim.wo.foldexpr = "v:lua.require'currantgit'.foldexpr(v:lnum)"
     vim.wo.foldlevel = 99
     vim.wo.foldenable = true
+  end
+  if keeps_folds then
+    close_folds(buffer, closed_folds)
+    for window, keys in pairs(other_windows) do
+      if vim.api.nvim_win_is_valid(window) and vim.api.nvim_win_get_buf(window) == buffer then
+        vim.api.nvim_win_call(window, function() close_folds(buffer, keys) end)
+      end
+    end
+    state.closed_folds[buffer] = nil
+    vim.api.nvim_create_autocmd("BufLeave", {
+      group = vim.api.nvim_create_augroup("CurrantGitFolds" .. buffer, { clear = true }),
+      buffer = buffer,
+      callback = function()
+        state.closed_folds[buffer] = closed_fold_keys(buffer, 0)
+      end,
+    })
   end
   if title == "status" then
     attach_status(buffer)
@@ -2510,13 +2664,21 @@ local function render_status_body(header, branch, sections, items, expanded, op,
             diff_regions[#diff_regions + 1] = { start_row = offset, lines = expansion.lines, path = item.path }
             for diff_line, text in ipairs(expansion.lines) do
               lines[offset + diff_line] = text
-              fold_levels[offset + diff_line] = offset_fold_level(expansion.fold_levels[diff_line], 2)
+              -- A diff header line has no level of its own; inside the file's
+              -- fold it is level 2, not 0, which would end the file's and
+              -- the section's folds (read back from b:, a gap is vim.NIL).
+              local level = expansion.fold_levels[diff_line]
+              if level == nil or level == vim.NIL then level = 0 end
+              fold_levels[offset + diff_line] = offset_fold_level(level, 2)
               local diff_item = expansion.line_items[diff_line]
               if diff_item then
                 line_items[offset + diff_line] = diff_item
                 item_sections[offset + diff_line] = section_kind
               end
             end
+            -- End this file's fold with its diff: the next row is level 2
+            -- too and would otherwise join it.
+            if #expansion.lines > 0 then fold_levels[offset + #expansion.lines] = "<2" end
           else
             fold_levels[#lines] = 2
           end
@@ -2567,13 +2729,13 @@ end
 -- as two separate rows sharing one item identity, so this -- not the item
 -- itself -- is what disambiguates which comparison a `=` press means.
 local function current_item_section(buffer)
-  local window = vim.fn.bufwinid(buffer)
+  local window = surface_window(buffer)
   if window == -1 then
     return nil
   end
-  local line = vim.api.nvim_win_get_cursor(window)[1]
+  local line = cursor_row(window, buffer)
   local item_sections = vim.b[buffer].currantgit_item_sections
-  return item_sections and item_sections[line]
+  return line and item_sections and item_sections[line]
 end
 
 -- Re-renders the status body from the last real `git status` result
@@ -2595,7 +2757,7 @@ local function rerender_status(buffer)
   -- flight when it started, not just the one that triggered this render.
   vim.b[buffer].currantgit_status_generation = (vim.b[buffer].currantgit_status_generation or 0) + 1
   local expanded = vim.b[buffer].currantgit_expanded or {}
-  local window = vim.fn.bufwinid(buffer)
+  local window = surface_window(buffer)
   local cursor = window ~= -1 and vim.api.nvim_win_get_cursor(window)
   local lines, line_items, fold_levels, section_nodes, highlights, item_sections, diff_regions =
     render_status_body(parsed.header, parsed.branch, parsed.sections, parsed.items, expanded, parsed.operation,
@@ -3430,7 +3592,7 @@ function M.setup(opts)
     desc = "expand or collapse section",
     applies_to = { "section" },
     run = function(context, _)
-      local window = vim.fn.bufwinid(context.buffer)
+      local window = surface_window(context.buffer)
       if window ~= -1 then
         vim.api.nvim_win_call(window, function()
           vim.cmd("normal! za")
