@@ -282,10 +282,23 @@ have edited: `git ls-files -u` says which stages exist, `git merge-file
 --object-id` re-merges them (honoring `merge.conflictStyle`, which decides how
 many regions there are), and the panes show `git show :1:`/`:2:`/`:3:<path>`.
 Region locations come from the markers still in the worktree file. A region
-whose markers are gone counts as resolved.
+whose markers are gone counts as resolved. Markers are the length the
+`conflict-marker-size` attribute gives the file (|gitattributes|), 7 when
+unset; CRLF files are read like LF ones.
 
 The row shows `resolved/total`, or why there is no count: `deleted by us`,
-`deleted by them`, `deleted by both`, or `binary`.
+`deleted by them`, `deleted by both`, or `binary`. `0/2, 1 suggested` means
+one unresolved region has a suggested merge (`cm`, below).
+`resolved by rerere` means Git's |git-rerere| replayed a resolution it
+recorded earlier: the file has no markers left but is still unmerged, so
+check it and press `s`. CurrantGit says this only when rerere is on
+(`rerere.enabled`, or an `rr-cache` directory when that is unset), rerere
+recorded this merge (`MERGE_RR` exists), and `git rerere remaining` does
+not list the path, which it does for every conflicted path rerere recorded
+and did not resolve, including ones you fixed by hand. Without `MERGE_RR`
+(rerere turned on after the merge, or `git rerere clear`) nothing is
+credited. A path containing a newline is never credited (rerere prints raw
+paths).
 
 In status:
 
@@ -352,10 +365,37 @@ cB                      Take both, theirs first.
 c0                      Take the base. Only diff3/zdiff3 markers carry a
                         region's base; with merge-style markers this refuses
                         and points you to `gb`.
+cm                      Take the suggested merge. Git conflicts on edits
+                        that touch or neighbour each other, such as ours
+                        changing line 2 and theirs line 3. When the two
+                        sides' line edits against the base never change the
+                        same base lines or insert at the same place, the
+                        suggestion is the base with both sides' edits
+                        applied (an edit both sides made identically counts
+                        once). The region under the cursor shows it as
+                        virtual lines under its closing marker before you
+                        take it; nothing is applied until `cm`. Otherwise
+                        `cm` says why there is none. The base is the
+                        region's own with diff3/zdiff3 markers; with
+                        merge-style markers it is rebuilt from the same
+                        merge in diff3 style, and only used when that
+                        rebuild starts at the same place and matches both
+                        sides exactly. There is no suggestion when lines
+                        both sides start or end the region with could be
+                        one change or two (diff3 and zdiff3 markers would
+                        disagree), when the region's text, base section
+                        included, no longer matches the stages, or when two
+                        conflicts in the file have the same two sides and
+                        one of them is already resolved (merge-style
+                        markers cannot say which one is left), or when
+                        Git's diff algorithms (histogram, myers, patience)
+                        would pair repeated lines differently and so give
+                        different merges.
 
 Each choice replaces the whole region, markers included, in one undoable
 change: `u` brings the markers back. A resolved region is labelled
-"✓ ours", "✓ theirs + ours", and so on, and the winbar count goes up. The
+"✓ ours", "✓ theirs + ours", "✓ suggested merge", and so on, and the winbar
+count goes up. The
 region under the cursor is drawn with stronger tints. Outside a region these
 keys are Vim's own |c| with a motion (`cb` still changes back a word); see
 docs/decisions/0014. Marking the file resolved (`git add`) is still `s` in

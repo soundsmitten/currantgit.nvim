@@ -226,7 +226,31 @@ these, see [`decisions/`](decisions/).
   the conflict count (capped at 127), and above 127 on error such as binary
   content.
 
+- **Merge style also splits a conflict, so its regions are not a
+  coarsening of diff3's.** Besides joining nearby conflicts, the default
+  `merge` style cuts one diff3 region at runs of lines both sides share
+  (verified with `git merge-file`, git 2.50.1): ours `P q c1..c4 o2`
+  against theirs `p Q c1..c4 t2` over base `b` became two regions. The
+  first half then had the same ours and theirs as a later, genuine `p q`
+  conflict, and matching on sides alone gave it that conflict's base.
+  Anchor regions by position as well: taking ours in every region yields
+  the same file in every style.
+
+- **`git rerere remaining` only knows paths recorded in `MERGE_RR`.** With
+  rerere turned on after the merge started, or after `git rerere clear`,
+  there is no `MERGE_RR` and `remaining` prints nothing at all, not even
+  files that still have markers (git 2.50.1). A replayed resolution is
+  dropped from `MERGE_RR` (which stays, possibly empty), so "absent from
+  `remaining`" means "rerere resolved it" only while `MERGE_RR` exists.
+
 ## Neovim / test harness
+
+- **`vim.system(..., { text = true })` turns CRLF into LF**
+  (`:help vim.system()`), so Git output read that way has no `\r`, while
+  the same content read with `io.open` keeps it. Conflict regions from
+  `git merge-file` and markers parsed from the raw worktree file then never
+  match, and a CRLF file's `=======\r` is not a marker at all: status
+  counted an untouched CRLF conflict as `1/1` resolved.
 
 - **A deferred RPC request (`nvim_exec_lua`, `nvim_buf_get_lines`, ...) hangs
   while the target Neovim is blocked waiting for input**, e.g. after an
@@ -351,3 +375,17 @@ these, see [`decisions/`](decisions/).
   `update-ref` and fetches create them. `git switch -- --orphan=x` started
   an orphan branch and emptied the index and work tree; `git switch -- -`
   is `@{-1}`. `git branch -d -- <name>` is safe, `git switch` is not.
+
+- **Which lines a diff pairs up is a choice, and merges built on it differ.**
+  With repeated lines, myers, patience and histogram (`vim.diff`'s
+  `algorithm`) can all give valid but different edit lists: base `{a,c,a}`,
+  ours `{a,a}`, theirs `{a,a,c,a1}` gives a merge that keeps the `c` ours
+  deleted under myers and drops it under patience (49 of 20,000 random
+  triples differed). Anything that merges edits should not trust a single
+  algorithm; suggested merges require all three to agree.
+
+- **`conflict-marker-size` changes what a marker is, and `git merge-file`
+  does not read it.** A file with the attribute set to 9 is written with
+  `<<<<<<<<<`; a parser fixed at 7 sees no markers and counts the file as
+  resolved. Read the attribute with `git check-attr` and pass
+  `--marker-size` to `merge-file`.
