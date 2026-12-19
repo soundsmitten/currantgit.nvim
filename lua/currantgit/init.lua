@@ -1358,7 +1358,9 @@ open_commit = function(commit, root)
     vim.notify("CurrantGit: " .. error_message, vim.log.levels.ERROR)
     return
   end
-  execute({ git_command(), "show", "--stat", "--patch", "--decorate", commit }, {
+  -- "--": a revision that is also a file name in the worktree is still a
+  -- revision, not "ambiguous argument: both revision and filename".
+  execute({ git_command(), "show", "--stat", "--patch", "--decorate", commit, "--" }, {
     cwd = root,
     text = true,
   }, function(result)
@@ -2208,6 +2210,54 @@ local function render_status_body(header, branch, sections, items, expanded, op)
     highlight(#lines, 0, #lines[#lines], "CurrantGitOperation")
     line_items[#lines] = vim.tbl_extend("force", { id = "operation:" .. op.kind, kind = "operation" }, op)
   end
+  -- The rebase plan: Git's done steps (the last is where it stopped) and
+  -- the rest of the todo, as one fold.
+  local plan = op and op.plan
+  if plan and #plan.done + #plan.todo > 0 then
+    lines[#lines + 1] = ""
+    fold_levels[#lines] = 0
+    local node = {
+      id = "status:section:rebase-plan",
+      kind = "section",
+      section_kind = "rebase-plan",
+      label = "Rebase plan",
+      count = #plan.done + #plan.todo,
+      capabilities = { "collapse" },
+    }
+    section_nodes[#section_nodes + 1] = node
+    lines[#lines + 1] = ("Rebase plan (%d done, %d to do)"):format(#plan.done, #plan.todo)
+    highlight(#lines, 0, #"Rebase plan", "CurrantGitHeading")
+    highlight(#lines, #"Rebase plan ", #lines[#lines], "CurrantGitCount")
+    line_items[#lines] = node
+    fold_levels[#lines] = ">1"
+    local function step_row(step, state, index)
+      local label = ({ done = "done", here = "here", todo = "    " })[state]
+      local text = step.commit
+        and table.concat(vim.tbl_filter(function(part) return part ~= "" end, {
+          step.command, step.option or "", step.commit:sub(1, 7), step.subject or "",
+        }), " ")
+        or vim.trim(step.command .. " " .. step.text)
+      lines[#lines + 1] = "  " .. label .. "  " .. text:gsub("%c", " ")
+      highlight(#lines, 2, 6, state == "here" and "CurrantGitOperation" or "Comment")
+      highlight(#lines, 8, 8 + #step.command, "CurrantGitCount")
+      if step.commit then
+        local at = 8 + #step.command + 1 + (step.option and #step.option + 1 or 0)
+        -- A hand-edited todo may abbreviate below 7: an extmark past the
+        -- end of the line is an error.
+        highlight(#lines, at, at + math.min(#step.commit, 7), "CurrantGitBlameHash")
+      end
+      line_items[#lines] = vim.tbl_extend("force", step, {
+        id = ("rebase:%s:%d:%s"):format(state == "todo" and "todo" or "done", index, step.commit or step.command),
+        kind = "rebase-step",
+        state = state,
+      })
+      fold_levels[#lines] = 1
+    end
+    for index, step in ipairs(plan.done) do step_row(step, index == #plan.done and "here" or "done", index) end
+    for index, step in ipairs(plan.todo) do step_row(step, "todo", index) end
+    lines[#lines + 1] = ""
+    fold_levels[#lines] = "<1"
+  end
   highlight(1, 0, #header, "CurrantGitRepository")
   -- Fugitive's status buffer omits a section entirely when it's empty
   -- (`s:AddSection`/`s:AddDiffSection` both early-return on an empty list),
@@ -2437,9 +2487,27 @@ name_operation = function(root, op, callback)
   for field, sha in pairs(operation.named(op)) do
     if sha then fields[#fields + 1] = { field, sha } end
   end
+  -- A rebase plan is parsed again with Git's comment string: core.commentChar
+  -- and core.commentString are one setting, the last one set wins, and
+  -- "auto" leaves the todo's "#".
+  local function with_comment(done)
+    if not op.plan then
+      done()
+      return
+    end
+    execute({ git_command(), "config", "--get-regexp", "^core\\.comment(char|string)$" }, { cwd = root, text = true },
+      function(result)
+        schedule(function()
+          local comment
+          for line in (result.stdout or ""):gmatch("[^\n]+") do comment = line:match("^%S+ (.*)$") or "" end
+          if comment and comment ~= "auto" and comment ~= "" then op.plan = operation.reparse(op.plan, comment) end
+          done()
+        end)
+      end)
+  end
   local function next_name(index)
     if index > #fields then
-      callback(op)
+      with_comment(function() callback(op) end)
       return
     end
     local field, sha = fields[index][1], fields[index][2]
@@ -2922,6 +2990,18 @@ function M.setup(opts)
     end,
     run = function(context)
       context.add_worktree(nil, function() open_worktrees(context.root) end)
+      return true
+    end,
+  })
+  actions.register({
+    id = "rebase.step.open",
+    label = "open commit",
+    key = "<CR>",
+    desc = "open the step's commit",
+    applies_to = { "rebase-step" },
+    is_available = function(_, item) return item and item.commit ~= nil end,
+    run = function(context, item)
+      context.commit(item)
       return true
     end,
   })

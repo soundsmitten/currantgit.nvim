@@ -497,6 +497,29 @@ re                      Edit the rebase todo list (`git rebase --edit-todo`)
                         rebase with a todo (the default merge backend, not
                         `--apply`).
 
+                                                      *currantgit-rebase-plan*
+During a rebase with a todo, status shows the plan below the operation line,
+read from Git's own files (`rebase-merge/done` and `git-rebase-todo`): >
+
+  Rebasing side onto main (2/7)
+
+  Rebase plan (2 done, 5 to do)
+    done  pick 2bf50df c2
+    here  edit 7ba33a3 c3
+          exec make test
+          break
+          pick 4c9ce6c c4
+          update-ref refs/heads/side
+          pick ebd7e9f c5
+<
+`here` is the last step Git ran, where it stopped. One-letter commands
+(`rebase.abbreviateCommands`, or typed by hand) are shown spelled out; comment
+lines are left out. The section is a fold like the Changes sections. Edit the
+plan with `re`, then `r` shows it again.
+
+<CR>                    On a step with a commit (pick, reword, edit, squash,
+                        fixup, drop), open that commit (`rebase.step.open`).
+
 Fugitive maps `rr`, `rs`, `ra` and `re` for rebases only. CurrantGit uses
 `rr`, `rs` and `ra` for merge, cherry-pick and revert too. If the operation
 on disk changed since status was drawn, these keys refuse and ask you to

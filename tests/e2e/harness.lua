@@ -34,7 +34,8 @@ Session.__index = Session
 function Session:git(args, opts)
   opts = opts or {}
   local command = vim.list_extend({ "git", "-C", self.dir }, args)
-  local result = vim.system(command, { env = git_env, text = true }):wait()
+  local env = opts.env and vim.tbl_extend("force", git_env, opts.env) or git_env
+  local result = vim.system(command, { env = env, text = true }):wait()
   if result.code ~= 0 and not opts.allow_failure then
     error(("git %s failed (%d): %s"):format(table.concat(args, " "), result.code, result.stderr), 2)
   end
