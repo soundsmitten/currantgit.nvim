@@ -59,6 +59,9 @@ arguments still runs Git unchanged. See `:help currantgit-branches`.
 list, `cw` checks a branch out in a new worktree. See
 `:help currantgit-worktrees`.
 
+During a rebase, status shows the plan: the steps done, where Git stopped,
+and what is left, as a fold. See `:help currantgit-rebase-plan`.
+
 ## Product shape
 
 - A real buffer is the primary UI.

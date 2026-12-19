@@ -18,6 +18,83 @@ local function exists(path)
   return vim.uv.fs_stat(path) ~= nil
 end
 
+-- Git's todo commands (`git help rebase`, "Interactive mode") and their
+-- one-letter forms, which rebase.abbreviateCommands writes.
+local COMMANDS = {
+  p = "pick", r = "reword", e = "edit", s = "squash", f = "fixup", x = "exec", b = "break",
+  d = "drop", l = "label", t = "reset", m = "merge", u = "update-ref",
+}
+local WITH_COMMIT = { pick = true, reword = true, edit = true, squash = true, fixup = true, drop = true }
+
+-- `[-C|-c] <commit> <rest>`. Git takes the commit as the whole word up to
+-- whitespace and resolves it as a revision (sequencer.c parse_insn_line), so
+-- "abc123~1" is not "abc123" with a subject of "~1". Only a word that is an
+-- object name is read as a commit; any other revision stays plain text.
+local function commit_word(rest)
+  local option, after = rest:match("^(%-[cC])%s+(.*)$")
+  local word, tail = (after or rest):match("^(%S+)%s*(.*)$")
+  if word and word:match("^%x+$") then return option, word, tail end
+end
+
+-- One todo or done file as steps. A step is { command, commit?, subject?,
+-- text }. Comment and blank lines are skipped: every command starts with a
+-- letter, and Git's comment character (core.commentChar) may be any other
+-- character, so a line not starting with a letter is a comment.
+--
+-- `comment` is core.commentChar/commentString when known: Git checks it
+-- before the commands (sequencer.c parse_insn_line), so a letter there
+-- makes "x note" a comment, not an exec.
+function M.steps(text, comment)
+  local steps = {}
+  for line in ((text or "") .. "\n"):gmatch("([^\n]*)\n") do
+    line = line:gsub("\r$", "")
+    local word, rest = line:match("^%s*(%a[%w-]*)%s*(.*)$")
+    local body = line:match("^%s*(.*)$")
+    if comment and comment ~= "" and body:sub(1, #comment) == comment then word = nil end
+    if word then
+      local command = COMMANDS[word] or word
+      local step = { command = command, text = rest }
+      if command == "merge" then
+        -- `merge -C <commit> <label> # <subject>` (--rebase-merges): the
+        -- commit whose message the merge reuses; `merge <label>` has none.
+        local option, commit, label = commit_word(rest)
+        if option and commit then step.option, step.commit, step.subject = option, commit, label end
+      elseif WITH_COMMIT[command] then
+        -- `fixup -C <commit>` / `-c`: the option comes before the commit.
+        local option, commit, subject = commit_word(rest)
+        if commit then
+          step.option, step.commit = option, commit
+          -- Git 2.50 writes "# <subject>" after the commit: a literal "#",
+          -- whatever core.commentChar is (verified with ";" and "//").
+          -- Older Git wrote the bare subject, so strip nothing else.
+          step.subject = (subject or ""):gsub("^#%s?", "", 1)
+        end
+      end
+      steps[#steps + 1] = step
+    end
+  end
+  return steps
+end
+
+-- The plan of a merge-backend rebase: the steps done (the last one is
+-- where Git stopped) and those still to do. nil for --apply, which keeps no
+-- todo.
+function M.plan(git_dir)
+  if not git_dir then return nil end
+  local dir = vim.fs.joinpath(git_dir, "rebase-merge")
+  local todo = read(vim.fs.joinpath(dir, "git-rebase-todo"))
+  local done = read(vim.fs.joinpath(dir, "done"))
+  if not todo and not done then return nil end
+  return { done = M.steps(done), todo = M.steps(todo), done_text = done, todo_text = todo }
+end
+
+-- The plan again, with the comment string read from Git's config.
+function M.reparse(plan, comment)
+  return vim.tbl_extend("force", plan, {
+    done = M.steps(plan.done_text, comment), todo = M.steps(plan.todo_text, comment),
+  })
+end
+
 -- Returns nil, or { kind = "rebase"|"merge"|"cherry-pick"|"revert", ... }.
 function M.read(git_dir)
   if not git_dir then return nil end
@@ -30,6 +107,7 @@ function M.read(git_dir)
       onto = read(at("rebase-merge/onto")),
       step = tonumber(read(at("rebase-merge/msgnum")) or ""),
       total = tonumber(read(at("rebase-merge/end")) or ""),
+      plan = M.plan(git_dir),
     }
   end
   if exists(at("rebase-apply")) then

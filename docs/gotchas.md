@@ -34,6 +34,22 @@ these, see [`decisions/`](decisions/).
   with the subject as a comment. Older Git wrote `pick <sha> <subject>`.
   Don't parse the subject out of a todo line; if you must match one, allow
   both forms. Verified with `GIT_SEQUENCE_EDITOR` printing the todo.
+  The `#` before the subject is a literal `#` whatever `core.commentChar`
+  is (`;` and `core.commentString=//` both still wrote `# c2`), but comment
+  *lines* use the comment character, and that can be a letter: with
+  `core.commentChar=x`, Git reads `x note` as a comment, not `exec note`
+  (git 2.50.1). "A line not starting with a letter is a comment" is wrong.
+
+- **A todo line's commit is a whole revision word, resolved like `git
+  rev-parse`.** Git takes everything up to the first whitespace and runs
+  `get_oid` on it, so a hand-edited `pick abc1234~1` picks the parent, and a
+  short hex word that is also a branch name picks the branch (verified: a
+  branch named like c4's 7-char SHA made `pick <that word>` apply c1). Don't
+  match `%x+` and call the rest the subject.
+
+- **`git show <rev>` fails if `<rev>` is also a file in the worktree**:
+  `fatal: ambiguous argument 'c378533': both revision and filename`. End the
+  revisions with `--` (git 2.50.1).
 
 - **Staging during an open commit message does not change that commit.**
   `git commit` takes no `index.lock` while its editor is open (git 2.50.1):
