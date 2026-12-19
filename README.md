@@ -54,6 +54,11 @@ state: `<CR>` opens a branch's log, `coo` switches to it, `cb` creates a
 branch from it, and `X` deletes it after confirming. `:Git branch` with any
 arguments still runs Git unchanged. See `:help currantgit-branches`.
 
+`:Git worktree` lists the repository's worktrees: `<CR>` opens one's status,
+`cn` adds one, and `X` removes a clean one after confirming. On the branch
+list, `cw` checks a branch out in a new worktree. See
+`:help currantgit-worktrees`.
+
 ## Product shape
 
 - A real buffer is the primary UI.

@@ -24,6 +24,11 @@ mutations target refs rather than paths. Two Git behaviors make a naive
   it fails or when its output differs from what was typed. Only then does it
   run `git branch -- <name> <refname>`.
 - `cb` re-reads its start ref the same way before creating.
+- `cw` (check the branch out in a new worktree, iteration 0039) follows the
+  same rule: `check-ref-format --branch` must print the name back unchanged
+  (`git worktree add <path> <name>` reads `-` as the previous branch and
+  `HEAD` as a commit), and the ref must still be at the row's commit, or a
+  deleted branch would fall through to a tag of the same name.
 - Rows and actions carry the full refname. A local row switches by name with
   `--no-guess`, so `coo` never silently creates a tracking branch. A local
   name starting with "-" is refused: `git switch` reads it as an option

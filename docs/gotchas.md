@@ -242,6 +242,25 @@ these, see [`decisions/`](decisions/).
   files that still have markers (git 2.50.1). A replayed resolution is
   dropped from `MERGE_RR` (which stays, possibly empty), so "absent from
   `remaining`" means "rerere resolved it" only while `MERGE_RR` exists.
+- **`git worktree remove` deletes ignored files and nested worktrees.** It
+  refuses only when `git status` in the worktree shows modified or
+  untracked files. Ignored files (`.env`, build output) go with the
+  directory, and so does another worktree nested under an ignored
+  directory, uncommitted work included; Git then lists the nested one as
+  prunable (git 2.50.1). CurrantGit's `X` refuses when another worktree is
+  at or inside the one being removed. Regression in
+  tests/e2e/worktrees_edges.lua.
+
+- **`git worktree add <path>` with no branch runs `git branch --quiet
+  <basename> HEAD` without `--`.** A directory named `-D` ran `git branch
+  -D HEAD` and deleted `refs/heads/HEAD` (GIT_TRACE, git 2.50.1). Refuse a
+  basename starting with "-".
+
+- **`git worktree add <path> <name>` does not take `<name>` literally.**
+  `-` means `@{-1}`; a branch named `HEAD` (only creatable with
+  `update-ref`) gives a detached worktree at the commit HEAD; a name that
+  is no longer a branch falls through to a tag or commit of that name,
+  detached. A branch wins over a tag of the same name.
 
 ## Neovim / test harness
 
