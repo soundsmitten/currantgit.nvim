@@ -1061,7 +1061,11 @@ local function action_context(buffer)
               end
               mark_changed(root)
               if vim.api.nvim_buf_is_valid(buffer) and vim.api.nvim_get_current_buf() == buffer then
-                open_log(vim.b[buffer].currantgit_log_args, root)
+                if vim.b[buffer].currantgit_title == "status" then
+                  open_status(root)
+                else
+                  open_log(vim.b[buffer].currantgit_log_args, root)
+                end
               end
             end)
           end)
@@ -1759,6 +1763,53 @@ local function dispatch_selection(buffer, key, count)
   end)
 end
 
+-- The log's R rebase keys, on status commit rows only (docs/decisions/0019).
+-- Elsewhere in status `R` is restore-conflict, and a buffer mapping that
+-- starts with R would make it wait out 'timeoutlen'; so the R keys are
+-- mapped while the cursor is on a commit row, and `R` itself is restore
+-- again everywhere else.
+local STATUS_REBASE_KEYS = { "Ri", "Rf", "Ru", "Rp", "Rw", "Rm", "Rd" }
+
+-- Opening or closing a fold changes the row shown without moving the
+-- cursor or firing CursorMoved (`zc` over a commit's hunk lines shows the
+-- commit row), so `R` checks the row again when pressed: stale keys are
+-- re-synced and the R read again (cursor_row; docs/gotchas.md).
+local sync_status_rebase_keys
+
+local function status_R(buffer)
+  local on_commit = vim.b[buffer].currantgit_rebase_keys
+  if sync_status_rebase_keys(buffer) ~= on_commit and not on_commit then
+    -- Now on a commit row: read this R again, ahead of what was typed
+    -- after it, with the R keys mapped.
+    vim.api.nvim_feedkeys("R", "mi", false)
+  elseif not vim.b[buffer].currantgit_rebase_keys then
+    dispatch_current(buffer, "conflict.restore")
+  end
+  -- On a commit row, R alone does nothing: as on the log, an unfinished R
+  -- must not fall back to Replace mode.
+end
+
+sync_status_rebase_keys = function(buffer)
+  local item = current_item(buffer)
+  local on_commit = type(item) == "table" and item.kind == "commit"
+  if vim.b[buffer].currantgit_rebase_keys == on_commit then return on_commit end
+  vim.b[buffer].currantgit_rebase_keys = on_commit
+  if on_commit then
+    for _, key in ipairs(STATUS_REBASE_KEYS) do
+      vim.keymap.set("n", key, function() dispatch_current_key(buffer, key) end, {
+        buffer = buffer, silent = true, desc = "CurrantGit rebase",
+      })
+    end
+  else
+    for _, key in ipairs(STATUS_REBASE_KEYS) do pcall(vim.keymap.del, "n", key, { buffer = buffer }) end
+  end
+  vim.keymap.set("n", "R", function() status_R(buffer) end, {
+    buffer = buffer, silent = true,
+    desc = on_commit and "CurrantGit rebase keys (Ri Rf Ru Rp Rw Rm Rd)" or "CurrantGit",
+  })
+  return on_commit
+end
+
 local function attach_status(buffer)
   navigation.visit(0)
   local map = function(mode, lhs, rhs)
@@ -1798,7 +1849,8 @@ local function attach_status(buffer)
   for _, key in ipairs({ "cc", "ca", "ce", "cw", "cvc", "cva" }) do
     map("n", key, function() dispatch_current_key(buffer, key) end)
   end
-  map("n", "R", function() dispatch_current(buffer, "conflict.restore") end)
+  vim.b[buffer].currantgit_rebase_keys = nil
+  sync_status_rebase_keys(buffer)
   -- Only while an operation is in progress: a permanent `rr` would make
   -- every plain `r` (refresh) wait out 'timeoutlen'.
   local op = vim.b[buffer].currantgit_operation
@@ -1818,6 +1870,7 @@ local function attach_status(buffer)
     group = group,
     buffer = buffer,
     callback = function()
+      sync_status_rebase_keys(buffer)
       -- Skip while the cursor is inside the action list itself: it has no
       -- line item, so recomputing there would shrink the list to the
       -- item-less actions out from under the cursor while the user is
@@ -3553,9 +3606,10 @@ function M.setup(opts)
       key = spec.key,
       desc = spec.desc,
       applies_to = { "commit" },
+      -- The log, and status commit rows (docs/decisions/0019).
       is_available = function(context, item)
-        return item and item.parents ~= nil and context and context.buffer
-          and vim.b[context.buffer].currantgit_title == "log"
+        local title = context and context.buffer and vim.b[context.buffer].currantgit_title
+        return item and item.parents ~= nil and (title == "log" or title == "status")
       end,
       run = function(context, item)
         context.rebase_from(item, spec.mode)
@@ -3569,8 +3623,9 @@ function M.setup(opts)
     key = "Ru",
     desc = "interactive rebase onto the upstream",
     applies_to = { "*" },
-    is_available = function(context)
-      return context and context.buffer and vim.b[context.buffer].currantgit_title == "log"
+    is_available = function(context, item)
+      local title = context and context.buffer and vim.b[context.buffer].currantgit_title
+      return title == "log" or (title == "status" and type(item) == "table" and item.kind == "commit")
     end,
     run = function(context, item)
       context.rebase_from(item, "upstream")
@@ -3583,8 +3638,9 @@ function M.setup(opts)
     key = "Rp",
     desc = "interactive rebase onto the push target",
     applies_to = { "*" },
-    is_available = function(context)
-      return context and context.buffer and vim.b[context.buffer].currantgit_title == "log"
+    is_available = function(context, item)
+      local title = context and context.buffer and vim.b[context.buffer].currantgit_title
+      return title == "log" or (title == "status" and type(item) == "table" and item.kind == "commit")
     end,
     run = function(context, item)
       context.rebase_from(item, "push")

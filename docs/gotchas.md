@@ -486,6 +486,10 @@ these, see [`decisions/`](decisions/).
   it with `foldclosed()` first (`cursor_row`). Also: a buffer variable
   cannot hold a string with a NUL, and a sparse list read back from `b:`
   has `vim.NIL` in its gaps, not `nil`.
+  `zc`/`zo` change the row shown without moving the cursor and fire no
+  CursorMoved (0.12.4): anything synced on CursorMoved goes stale. Status's
+  per-row R keys re-check the row when `R` is pressed (`status_R`), and
+  the action footer stays stale until the cursor moves.
 
 - **`bufwinid()` is the first window in the tab showing the buffer, not
   the current one.** With status in two splits, reading the cursor through

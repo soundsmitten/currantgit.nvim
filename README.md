@@ -70,6 +70,8 @@ From a log row, `Ri`, `Rf`, `Ru`, `Rp`, `Rw`, `Rm` and `Rd` start Fugitive's
 rebases (interactive, autosquash, onto upstream, onto the push target,
 reword, edit, drop). They
 are under `R` because `r` is refresh. See `:help currantgit-log-rebase`.
+The same keys work on status's Unpushed/Unpulled commit rows, where `=`
+shows a commit's diff and `gp`/`gP` jump to those sections.
 
 ## Product shape
 
