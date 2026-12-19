@@ -49,6 +49,11 @@ contextual actions. Counts, revision ranges, and path filters are supported;
 custom output such as `:Git log --oneline` uses the command escape hatch.
 See `:help currantgit-log` for the supported arguments and current boundaries.
 
+`:Git branch` lists local and remote-tracking branches with their upstream
+state: `<CR>` opens a branch's log, `coo` switches to it, `cb` creates a
+branch from it, and `X` deletes it after confirming. `:Git branch` with any
+arguments still runs Git unchanged. See `:help currantgit-branches`.
+
 ## Product shape
 
 - A real buffer is the primary UI.

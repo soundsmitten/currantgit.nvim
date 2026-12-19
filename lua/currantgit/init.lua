@@ -9,6 +9,7 @@ local diff = require("currantgit.diff")
 local diff_syntax = require("currantgit.diff_syntax")
 local git_editor = require("currantgit.git_editor")
 local git_log = require("currantgit.log")
+local git_branches = require("currantgit.branches")
 local navigation = require("currantgit.navigation")
 local operation = require("currantgit.operation")
 local rpc = require("currantgit.rpc")
@@ -19,6 +20,7 @@ local state = {
   errors = {},
   command_log = {},
   log_request = 0,
+  branches_request = 0,
   status_request = 0,
   -- Status freshness (see watch_status_freshness): a counter bumped by each
   -- change event, the last bump per repository root and for all roots, and
@@ -38,6 +40,8 @@ local open_blame
 local open_activity
 local open_commit
 local open_log
+local open_branches
+local attach_branches
 local open_diff_args
 local combined_hunk_patch
 local set_buffer
@@ -306,6 +310,7 @@ end
 local HELP_TAGS = {
   status = "currantgit-status",
   log = "currantgit-log",
+  branches = "currantgit-branches",
   activity = "currantgit-activity",
 }
 
@@ -458,6 +463,36 @@ end
 
 -- Re-reads unmodified buffers of a file Git just rewrote, without the
 -- W11 "file changed" prompt :checktime would raise.
+-- Loaded file buffers under `root` (Git's own directory excluded), as
+-- { buffer, path } pairs. Paths are compared after resolving symlinks.
+local function repository_buffers(root)
+  local real_root = vim.uv.fs_realpath(root)
+  local git_dir = real_root and vim.uv.fs_realpath(vim.fs.joinpath(root, ".git"))
+  local result = {}
+  if not real_root then return result end
+  for _, buffer in ipairs(vim.api.nvim_list_bufs()) do
+    local name = vim.api.nvim_buf_is_loaded(buffer) and vim.bo[buffer].buftype == ""
+      and vim.api.nvim_buf_get_name(buffer) or ""
+    -- A buffer for a file not on disk (new, or deleted underneath it) still
+    -- belongs here: resolve its nearest existing ancestor instead.
+    local real = name ~= "" and vim.uv.fs_realpath(name)
+    if name ~= "" and not real then
+      local rest, parent = {}, name
+      repeat
+        table.insert(rest, 1, vim.fs.basename(parent))
+        parent = vim.fs.dirname(parent)
+        real = vim.uv.fs_realpath(parent)
+      until real or parent == vim.fs.dirname(parent)
+      real = real and vim.fs.joinpath(real, unpack(rest))
+    end
+    if real and (real .. "/"):sub(1, #real_root + 1) == real_root .. "/"
+      and not (git_dir and (real .. "/"):sub(1, #git_dir + 1) == git_dir .. "/") then
+      result[#result + 1] = { buffer = buffer, path = real:sub(#real_root + 2) }
+    end
+  end
+  return result
+end
+
 local function reload_unmodified(root, path)
   local buffer = buffer_for(root, path)
   if buffer and not vim.bo[buffer].modified then
@@ -513,6 +548,8 @@ local function action_context(buffer)
   local function refresh()
     if vim.b[buffer].currantgit_title == "log" then
       open_log(vim.b[buffer].currantgit_log_args, root)
+    elseif vim.b[buffer].currantgit_title == "branches" then
+      open_branches(root)
     elseif vim.b[buffer].currantgit_title == "activity" then
       open_activity()
     else
@@ -762,6 +799,157 @@ local function action_context(buffer)
         if summary and summary ~= "" then vim.notify(summary) end
         mark_changed(root)
         refresh_current_status_if_stale()
+      end)
+    end,
+    -- Runs `callback` only if the row's ref still points at the commit the
+    -- row shows (docs/decisions/0016).
+    ref_unchanged = function(item, doing, callback)
+      execute({ git_command(), "rev-parse", "--verify", "-q", item.refname }, { cwd = root, text = true },
+        function(result)
+          schedule(function()
+            if result.code ~= 0 or vim.trim(result.stdout or "") ~= item.commit then
+              vim.notify("CurrantGit: not " .. doing .. ": " .. item.name
+                .. " changed since the list was drawn; press r and try again", vim.log.levels.WARN)
+              return
+            end
+            callback()
+          end)
+        end)
+    end,
+    branch_log = function(item)
+      open_log({ "log", item.refname, "--" }, root)
+    end,
+    -- Git keeps local changes across a switch, or refuses; it cannot see
+    -- unsaved buffers, whose later :w would undo the switch for that file.
+    switch_branch = function(item)
+      local unsaved = {}
+      for _, entry in ipairs(repository_buffers(root)) do
+        if vim.bo[entry.buffer].modified then unsaved[#unsaved + 1] = entry.path end
+      end
+      if #unsaved > 0 then
+        vim.notify("CurrantGit: not switching to " .. item.name .. ": unsaved changes in "
+          .. table.concat(unsaved, ", ") .. "; write or discard them first", vim.log.levels.WARN)
+        return
+      end
+      -- `git branch` never creates a name starting with "-", but one can
+      -- exist (update-ref, fetch); switch would read it as an option
+      -- (`--orphan=x` empties the work tree) or "-" as @{-1}, even after --.
+      if item.kind == "local-branch" and item.name:sub(1, 1) == "-" then
+        vim.notify("CurrantGit: not switching to " .. vim.inspect(item.name)
+          .. ": git switch would read a name starting with - as an option", vim.log.levels.WARN)
+        return
+      end
+      local function switch(args)
+        action(args, function(result)
+          local summary = vim.split(vim.trim(result.stderr or ""), "\n", { plain = true })[1]
+          if summary and summary ~= "" then vim.notify(summary) end
+          for _, entry in ipairs(repository_buffers(root)) do
+            if not vim.bo[entry.buffer].modified and vim.uv.fs_stat(vim.api.nvim_buf_get_name(entry.buffer)) then
+              vim.api.nvim_buf_call(entry.buffer, function() vim.cmd("silent edit!") end)
+            end
+          end
+          mark_changed(root)
+          open_branches(root)
+        end)
+      end
+      if item.kind == "local-branch" then
+        -- --no-guess: a local row never turns into a new tracking branch.
+        switch({ "switch", "--no-guess", item.name })
+        return
+      end
+      -- A remote row creates a local branch named for the remote's branch.
+      -- `git switch --track` is documented to derive that name from the
+      -- refspec, but for a remote named "a/b" Git 2.50.1 names
+      -- refs/remotes/a/b/feat "b/feat" (docs/gotchas.md). Strip the longest
+      -- remote name instead and pass the name with -c.
+      execute({ git_command(), "remote" }, { cwd = root, text = true }, function(result)
+        schedule(function()
+          local local_name
+          for remote in (result.stdout or ""):gmatch("[^\n]+") do
+            local prefix = "refs/remotes/" .. remote .. "/"
+            if item.refname:sub(1, #prefix) == prefix and #item.refname > #prefix
+              and (not local_name or #prefix > local_name.prefix) then
+              local_name = { prefix = #prefix, name = item.refname:sub(#prefix + 1) }
+            end
+          end
+          if not local_name then
+            vim.notify("CurrantGit: not switching: no remote owns " .. item.refname, vim.log.levels.WARN)
+            return
+          end
+          switch({ "switch", "--track", "-c", local_name.name, item.refname })
+        end)
+      end)
+    end,
+    delete_branch = function(item)
+      local short = item.commit:sub(1, 7)
+      local function still_there(callback) context.ref_unchanged(item, "deleting " .. item.name, callback) end
+      local function deleted(result)
+        local summary = vim.split(vim.trim(result.stdout or ""), "\n", { plain = true })[1]
+        if summary and summary ~= "" then vim.notify(summary) end
+        mark_changed(root)
+        open_branches(root)
+      end
+      vim.ui.select({ "Delete " .. item.name, "Cancel" }, {
+        prompt = "Delete branch " .. item.name .. " (" .. short .. ")?",
+      }, function(_, choice)
+        if choice ~= 1 then return end
+        still_there(function()
+          execute({ git_command(), "branch", "-d", "--", item.name }, { cwd = root, text = true }, function(result)
+            schedule(function()
+              if result.code == 0 then
+                deleted(result)
+                return
+              end
+              local message = vim.trim(result.stderr or "")
+              if not message:find("not fully merged", 1, true) then
+                vim.notify("CurrantGit: " .. (message ~= "" and message or "git branch -d failed"),
+                  vim.log.levels.ERROR)
+                return
+              end
+              vim.ui.select({ "Force delete " .. item.name, "Cancel" }, {
+                prompt = item.name .. " is not fully merged; commits only it reaches will be"
+                  .. " unreachable (it was " .. short .. "). Force delete?",
+              }, function(_, force)
+                if force ~= 1 then return end
+                still_there(function() action({ "branch", "-D", "--", item.name }, deleted) end)
+              end)
+            end)
+          end)
+        end)
+      end)
+    end,
+    create_branch = function(item)
+      vim.ui.input({ prompt = "New branch at " .. item.name .. ": " }, function(name)
+        if not name or name == "" then return end
+        -- A mistyped name is the user's to fix, not a Git failure: ask
+        -- check-ref-format (the rule `git branch` applies) first. It also
+        -- prints the name Git would really create: `git branch` expands
+        -- `@{-N}` (`@{-1}x` makes "mainx"), and the row must get the name
+        -- that was typed.
+        execute({ git_command(), "check-ref-format", "--branch", name }, { cwd = root, text = true }, function(check)
+          schedule(function()
+            if check.code ~= 0 then
+              vim.notify("CurrantGit: " .. vim.inspect(name) .. " is not a valid branch name", vim.log.levels.WARN)
+              return
+            end
+            local expanded = vim.trim(check.stdout or "")
+            if expanded ~= name then
+              vim.notify("CurrantGit: not creating " .. vim.inspect(name) .. ": Git would name it "
+                .. vim.inspect(expanded) .. "; type the branch name itself", vim.log.levels.WARN)
+              return
+            end
+            -- `--` keeps the name a name even if it starts like an option.
+            -- The start is the refname (so a remote row sets up tracking),
+            -- after checking it is still the commit the row shows.
+            context.ref_unchanged(item, "creating " .. name, function()
+              action({ "branch", "--", name, item.refname }, function()
+                vim.notify("CurrantGit: created branch " .. name .. " at " .. item.name)
+                mark_changed(root)
+                open_branches(root)
+              end)
+            end)
+          end)
+        end)
       end)
     end,
     discard = function(item)
@@ -1314,6 +1502,26 @@ attach_log = function(buffer)
   update_discovery(buffer)
 end
 
+attach_branches = function(buffer)
+  local map = function(lhs, rhs, desc)
+    vim.keymap.set("n", lhs, rhs, { buffer = buffer, silent = true, desc = desc })
+  end
+  for _, key in ipairs({ "<CR>", "coo", "X", "cb", "=" }) do
+    map(key, function() dispatch_current_key(buffer, key) end, "CurrantGit")
+  end
+  map("r", function() dispatch_current(buffer, "surface.refresh") end, "Refresh branches")
+  map("g?", function() dispatch_current(buffer, "surface.help") end, "Branches help")
+  local group = vim.api.nvim_create_augroup("CurrantGitBranches" .. buffer, { clear = true })
+  vim.api.nvim_create_autocmd("CursorMoved", {
+    group = group, buffer = buffer,
+    callback = function()
+      local footer_start = vim.b[buffer].currantgit_footer_start
+      if type(footer_start) == "number" and vim.api.nvim_win_get_cursor(0)[1] >= footer_start then return end
+      update_discovery(buffer)
+    end,
+  })
+end
+
 set_buffer = function(lines, items, title, line_items, root, fold_levels, highlights, mods, status_extra)
   local name = "currantgit://" .. title
   local buffer = vim.fn.bufnr(name)
@@ -1369,7 +1577,7 @@ set_buffer = function(lines, items, title, line_items, root, fold_levels, highli
   vim.b[buffer].currantgit_fold_levels = fold_levels or {}
   vim.b[buffer].currantgit_root = root
   vim.b[buffer].currantgit_title = title
-  if title == "status" or title == "log" or title == "activity" then
+  if title == "status" or title == "log" or title == "activity" or title == "branches" then
     vim.b[buffer].currantgit_footer_start = #lines
   end
   if title == "status" then
@@ -1386,7 +1594,8 @@ set_buffer = function(lines, items, title, line_items, root, fold_levels, highli
     end
     vim.b[buffer].currantgit_expanded = (status_extra and status_extra.expanded) or {}
   end
-  local expr_folds = title == "status" or title == "diff" or title == "activity"
+  if title == "branches" then apply_status_highlights(buffer, highlights) end
+  local expr_folds = title == "status" or title == "diff" or title == "activity" or title == "branches"
   vim.wo.foldmethod = expr_folds and "expr" or "manual"
   -- Activity rows are their own fold heading: an empty 'foldtext' shows the
   -- row itself (with highlights) instead of "+-- N lines".
@@ -1402,6 +1611,8 @@ set_buffer = function(lines, items, title, line_items, root, fold_levels, highli
     attach_diff(buffer)
   elseif title == "log" then
     attach_log(buffer)
+  elseif title == "branches" then
+    attach_branches(buffer)
   elseif title == "activity" then
     attach_activity(buffer)
   end
@@ -1477,6 +1688,65 @@ end
 -- comparison rather than the change the user actually asked to stage. Any
 -- argument beyond the bare `--cached`/`--staged` flag (or a trailing `--
 -- <pathspec>`) disqualifies staging entirely; refusing is the safe default.
+open_branches = function(root, mods)
+  local error_message
+  if not root then root, error_message = repository_root() end
+  if not root then
+    vim.notify("CurrantGit: " .. error_message, vim.log.levels.ERROR)
+    return
+  end
+  local origin = vim.api.nvim_get_current_buf()
+  local window = vim.api.nvim_get_current_win()
+  local refreshing = vim.b[origin].currantgit_title == "branches" and vim.b[origin].currantgit_root == root
+  local selected = refreshing and current_item(origin)
+  local view = refreshing and vim.fn.winsaveview()
+  state.branches_request = state.branches_request + 1
+  local request = state.branches_request
+  execute(vim.list_extend({ git_command() }, git_branches.arguments()), { cwd = root, text = true }, function(result)
+    schedule(function()
+      if request ~= state.branches_request or not vim.api.nvim_win_is_valid(window)
+        or vim.api.nvim_get_current_win() ~= window
+        or vim.api.nvim_win_get_buf(window) ~= origin then return end
+      if result.code ~= 0 then
+        vim.notify("CurrantGit: " .. (result.stderr or "git for-each-ref failed"), vim.log.levels.ERROR)
+        return
+      end
+      local items, parse_error = git_branches.parse(result.stdout or "", root, vim.uv.fs_realpath(root) or root)
+      if not items then
+        vim.notify("CurrantGit: " .. parse_error, vim.log.levels.ERROR)
+        return
+      end
+      local lines, line_items, fold_levels, highlights = git_branches.render(items)
+      navigation.update(0)
+      local buffer = set_buffer(lines, items, "branches", line_items, root, fold_levels, highlights, mods)
+      if view then
+        if selected then
+          for line, item in pairs(line_items) do
+            if item.id == selected.id then
+              view.topline = math.max(1, view.topline + line - view.lnum)
+              view.lnum = line
+              break
+            end
+          end
+        end
+        view.lnum = math.min(view.lnum, #lines)
+        vim.fn.winrestview(view)
+        navigation.update(0)
+      else
+        local first = 1
+        for line = 1, #lines do
+          local item = line_items[line]
+          if item and item.head then first = line break end
+          if item and item.kind == "local-branch" and first == 1 then first = line end
+        end
+        vim.api.nvim_win_set_cursor(0, { first, 0 })
+        navigation.visit(0)
+      end
+      update_discovery(buffer)
+    end)
+  end)
+end
+
 local function classify_diff_mode(args)
   local before_pathspec = {}
   for _, arg in ipairs(args) do
@@ -2205,6 +2475,8 @@ function M.git(args, mods)
     open_blame(path)
   elseif args[1] == "log" and git_log.arguments(args) then
     open_log(args, nil, mods)
+  elseif args[1] == "branch" and #args == 1 then
+    open_branches(nil, mods)
   else
     run_git(args, mods)
   end
@@ -2335,6 +2607,54 @@ function M.setup(opts)
       end,
     })
   end
+  -- The branch surface (`:Git branch`). Fugitive has no branch buffer; coo
+  -- is its "check out the object under the cursor" key.
+  actions.register({
+    id = "branch.log",
+    label = "log",
+    key = "<CR>",
+    desc = "open the branch's log",
+    applies_to = { "local-branch", "remote-branch" },
+    run = function(context, item)
+      context.branch_log(item)
+      return true
+    end,
+  })
+  actions.register({
+    id = "branch.switch",
+    label = "switch",
+    key = "coo",
+    desc = "switch to this branch",
+    applies_to = { "local-branch", "remote-branch" },
+    is_available = function(_, item) return item and not item.head and not item.elsewhere end,
+    run = function(context, item)
+      context.switch_branch(item)
+      return true
+    end,
+  })
+  actions.register({
+    id = "branch.delete",
+    label = "delete",
+    key = "X",
+    desc = "delete the branch, after confirming",
+    applies_to = { "local-branch" },
+    is_available = function(_, item) return item and not item.head and not item.elsewhere end,
+    run = function(context, item)
+      context.delete_branch(item)
+      return true
+    end,
+  })
+  actions.register({
+    id = "branch.create",
+    label = "new branch",
+    key = "cb",
+    desc = "create a branch here",
+    applies_to = { "local-branch", "remote-branch" },
+    run = function(context, item)
+      context.create_branch(item)
+      return true
+    end,
+  })
   actions.register({
     id = "commit.open",
     label = "open commit",

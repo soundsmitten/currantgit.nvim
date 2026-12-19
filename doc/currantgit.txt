@@ -10,6 +10,7 @@ CONFLICTS                                              |currantgit-conflicts|
 OPERATIONS                                            |currantgit-operations|
 DIFF SPLIT                                            |currantgit-diff-split|
 LOG                                                          |currantgit-log|
+BRANCHES                                                |currantgit-branches|
 CONFIGURATION                                      |currantgit-configuration|
 NAVIGATION                                            |currantgit-navigation|
 ACTIONS                                                  |currantgit-actions|
@@ -24,6 +25,8 @@ COMMANDS                                                        *currantgit-comm
 
 :Git status               Open or refresh the status surface.
 :Git log                  Open the read-only commit log (latest 50 commits).
+:Git branch               Open the branch surface. With any argument,
+                          `:Git branch ...` runs Git unchanged.
 :GitActivity              Open the optional read-only Git command activity log.
 :Git {args}               Run an arbitrary Git command and display its output
                           in a CurrantGit command surface.
@@ -500,6 +503,71 @@ unborn HEAD for a plain log) are reported without replacing the current view.
 Log responses are ignored if superseded or if the user has left the originating
 window/buffer before completion. One log buffer is reused; this slice does not
 provide pagination, graph lanes, revision editing, or independent log tabs.
+
+===============================================================================
+BRANCHES                                                   *currantgit-branches*
+
+`:Git branch` with no arguments lists local branches and remote-tracking
+branches in a read-only, searchable, foldable buffer, one
+`git for-each-ref` call per render. Rows read like `git branch -vv`: >
+
+  Branches
+
+  Local (3)
+  * main   a228cf3  [origin/main: ahead 1]  main ahead
+  + side   7e31e5c  base
+    topic  d814c38  topic work
+
+  Remote (2)
+    origin/feat  d814c38  topic work
+<
+`*` is the branch HEAD points at; `+` is a branch checked out in another
+worktree. The bracket shows the upstream and `git`'s ahead/behind, or
+"gone" when the upstream was deleted. A symbolic remote ref such as
+`refs/remotes/origin/HEAD` is not a branch and is not listed. Each row is a `local-branch` or `remote-branch`
+item with the identity `branch:<full refname>`; items keep the full
+refname, commit, upstream and worktree path. Fugitive has no branch buffer;
+everything else here is new.
+
+<CR>                    Open the branch's log (`branch.log`), the |currantgit-log|
+                        surface for `<refname> --`.
+coo                     Switch to the branch (`branch.switch`). A local row
+                        runs `git switch --no-guess <name>`. A remote row
+                        creates a local branch named after the remote's
+                        branch (`origin/feat` -> `feat`, `a/b/feat` -> `feat`
+                        for a remote named `a/b`), tracking it:
+                        `git switch --track -c <name> <refname>`. Git refuses
+                        if that branch already exists. Not offered on the
+                        current branch or a branch checked out in another
+                        worktree. Refused while any file buffer in the
+                        repository has unsaved changes (including a new file
+                        not yet written), and for a local branch whose name
+                        starts with "-", which `git switch` would read as an
+                        option. Unmodified buffers are reloaded afterwards.
+                        `coo` is fugitive's "check out the object under the
+                        cursor".
+X                       Delete a local branch (`branch.delete`), after
+                        confirming. Not offered on the current branch, a
+                        branch checked out in another worktree, or a remote
+                        branch (that would be a push). The branch must still
+                        point at the commit the row shows, or nothing is
+                        deleted. `git branch -d` runs first; if Git says the
+                        branch is not fully merged, a second confirmation
+                        offers `git branch -D`. Git's "Deleted branch x (was
+                        abc1234)" is echoed, so the commit can be recovered.
+cb                      Create a branch at the row (`branch.create`), named at
+                        a prompt: `git branch -- <name> <refname>`. It does not
+                        switch. Like `X`, it refuses if the row's branch moved
+                        since the list was drawn. From a remote row, Git sets up tracking as it
+                        would on the command line. A name Git rejects is
+                        refused; so is a name Git would expand into another
+                        (`@{-1}x` means "<previous branch>x").
+=                       Fold or unfold the section under the cursor.
+r                       Refresh. The cursor stays on its branch.
+g?                      Open this help section.
+
+Not covered here: renaming, upstream changes, pushing, fetching. Use
+`:Git branch -m`, `:Git branch -u`, `:Git push` and friends.
 
 ===============================================================================
 CONFIGURATION                                           *currantgit-configuration*
