@@ -120,8 +120,14 @@ gp                      Jump to the first commit of the first "Unpushed"
                         its fold (Fugitive's `gp`).
 gP                      The same for the first "Unpulled" section.
 
-The R rebase keys stay on the log (decision 0018): in status `R` restores a
-conflict.
+Ri Rf Ru Rp Rw Rm Rd    On a commit row, the log's rebase keys
+                        (|currantgit-log-rebase|), with the same checks: an
+                        Unpulled commit is not in the current branch and is
+                        refused. After the rebase, status refreshes.
+                        These keys are mapped only while the cursor is on a
+                        commit row (docs/decisions/0019). There `R` alone
+                        does nothing; on every other row `R` restores a
+                        conflict, at once.
 
 Differences from Fugitive: `gp` and `gP` take a [count] of commits, not
 files; no sections on a detached HEAD; "Unpushed to *"
