@@ -467,3 +467,13 @@ these, see [`decisions/`](decisions/).
   on a missing tracking ref exits 1 silently. A tag or local branch named
   `fork/main` wins over `refs/remotes/fork/main` for the short name, so
   resolve `--symbolic-full-name` and use the full ID.
+
+- **`rev-parse --symbolic-full-name @{u}` fails loudly, and prints the
+  literal on stdout.** With no upstream it exits 128 and prints `@{u}` on
+  stdout (Git 2.50.1), so check the exit code, not the output. Anything run
+  on every status render must not fail routinely, or the activity log fills
+  with red rows: `for-each-ref --format=%(HEAD)%00%(upstream)%00%(push)
+  refs/heads` always exits 0, has no `*` row on a detached or unborn HEAD,
+  and its `%(upstream)`/`%(push)` are empty exactly when `@{upstream}`/
+  `@{push}` cannot resolve. They are not empty for a ref that was pruned or
+  never fetched, so resolve with rev-parse after them.

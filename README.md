@@ -59,6 +59,10 @@ arguments still runs Git unchanged. See `:help currantgit-branches`.
 list, `cw` checks a branch out in a new worktree. See
 `:help currantgit-worktrees`.
 
+Like Fugitive, status lists the commits you haven't pushed and haven't
+pulled, against the upstream and the push target, as folds of commit rows.
+See `:help currantgit-status-unpushed`.
+
 During a rebase, status shows the plan: the steps done, where Git stopped,
 and what is left, as a fold. See `:help currantgit-rebase-plan`.
 
