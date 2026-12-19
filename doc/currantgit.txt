@@ -543,10 +543,49 @@ r                       Refresh this log with its original arguments and
                         repository. Retain the selected commit when present.
 g?                      Open this help section.
 
+                                                      *currantgit-log-rebase*
+Rebasing from a commit row. Fugitive's `ri`, `rf`, `ru`, `rw`, `rm` and `rd`,
+under `R`: `r` is refresh here, and an `r`-prefixed mapping would make it
+wait for 'timeoutlen' (docs/decisions/0018).
+
+Ri                      Interactive rebase from the commit (`rebase.interactive`):
+                        `git rebase -i <parent>`; the todo opens in a split,
+                        `:wq` hands it to Git.
+Rf                      Squash `fixup!`/`squash!` commits from the commit
+                        without opening the todo (`rebase.autosquash`):
+                        `git rebase -i --autosquash <parent>`.
+Ru                      Interactive rebase onto the upstream
+                        (`rebase.upstream`): `git rebase -i @{upstream}`.
+Rw                      Reword the commit (`rebase.reword`); its message opens
+                        in a split.
+Rm                      Stop at the commit to amend it (`rebase.edit`); status
+                        shows the rebase and its plan (|currantgit-rebase-plan|),
+                        `rr` continues.
+Rd                      Drop the commit, after confirming (`rebase.drop`). The
+                        reflog keeps it.
+
+On the root commit these use `--root`. They refuse, before Git runs, when a
+buffer in the repository has unsaved changes, when Neovim has no server
+address (|v:servername|) for Git's editor, while a merge, rebase,
+cherry-pick or revert is in progress (Git itself would drop a clean
+in-progress merge), on a merge commit, on a commit not in the current
+branch, on the boundary commit of a shallow clone, when a merge commit lies
+between the commit and HEAD (a rebase would flatten it; use
+`:Git rebase -i --rebase-merges`), and `Rd` on the only commit. `Rd`
+re-checks after its prompt that the commit is still on HEAD.
+These keys run Git with `core.abbrev=no`, so a todo step is a full ID: a
+short ID can also be a branch name, and Git reads a todo word as a
+revision.
+`Rw`, `Rm` and `Rd` change only the todo's first step, and only if it picks
+that commit; otherwise Git stops before doing anything. Git's own refusals
+(unstaged changes, a rebase already in progress) are shown as warnings. A
+conflict stops the rebase as usual: see |currantgit-operations|.
+
 Ctrl-O returns from a commit to the log and restores the cursor. Ctrl-Shift-I
 moves forward again. The "Available actions" list and the public
 discovery()/which_key() projections use the action registry. Headers and empty results have no
-commit action. Log actions do not stage, reset, or otherwise mutate Git state.
+commit action. Apart from the R keys, log actions do not stage, reset, or
+otherwise mutate Git state.
 
 The default limit is 50 commits. Selection arguments supported by this surface:
 

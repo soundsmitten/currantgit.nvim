@@ -34,6 +34,16 @@ function M.env()
   return { GIT_EDITOR = command, GIT_SEQUENCE_EDITOR = command, CURRANTGIT_SERVER = server }
 end
 
+-- GIT_SEQUENCE_EDITOR that turns the todo's first step, which must pick
+-- `commit`, into `verb` ("keep" changes nothing). No Neovim server needed.
+local sequence_shim = vim.fs.joinpath(vim.fs.dirname(shim), "git_sequence_shim.lua")
+function M.sequence(verb, commit)
+  return table.concat({
+    shell_quote(vim.v.progpath), "--headless", "--clean", "-l", shell_quote(sequence_shim),
+    shell_quote(verb), shell_quote(commit),
+  }, " ")
+end
+
 local function same_file(a, b)
   local real_a, real_b = vim.uv.fs_realpath(a), vim.uv.fs_realpath(b)
   return real_a ~= nil and real_a == real_b

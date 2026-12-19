@@ -146,6 +146,11 @@ local function execute(args, opts, callback, input)
   -- one in this Neovim. Only here: this executor never blocks the main loop,
   -- and the editor needs it free (docs/decisions/0015).
   process_opts.env = vim.tbl_extend("force", process_opts.env or {}, git_editor.env())
+  -- One command's own todo editor (the R rebase keys), in place of ours.
+  if process_opts.sequence_editor then
+    process_opts.env.GIT_SEQUENCE_EDITOR = process_opts.sequence_editor
+    process_opts.sequence_editor = nil
+  end
   local process = vim.system(args, process_opts, function(result)
     record_command(args, opts.cwd, result, started)
     callback(result)
@@ -960,6 +965,164 @@ local function action_context(buffer)
         end)
       end)
     end,
+    -- The R keys on a log row (docs/decisions/0018). `mode` is one of
+    -- interactive, autosquash, upstream, reword, edit, drop. Every
+    -- commit-specific mode rebases from the row's exact parent (or --root),
+    -- and only when the commit is on HEAD and no merge would be flattened.
+    rebase_from = function(item, mode)
+      local unsaved = {}
+      for _, entry in ipairs(repository_buffers(root)) do
+        if vim.bo[entry.buffer].modified then unsaved[#unsaved + 1] = entry.path end
+      end
+      local function refuse(message)
+        vim.notify("CurrantGit: not rebasing: " .. message, vim.log.levels.WARN)
+      end
+      if #unsaved > 0 then
+        refuse("unsaved changes in " .. table.concat(unsaved, ", ") .. "; write or discard them first")
+        return
+      end
+      -- Without a server Git's editor is `false` (git_editor.env): a reword,
+      -- a squash! or a later --continue would stop the rebase halfway.
+      if (vim.v.servername or "") == "" then
+        refuse("no Neovim server (v:servername is empty) to open Git's editor in")
+        return
+      end
+      local function git(args, callback)
+        execute(vim.list_extend({ git_command() }, args), { cwd = root, text = true }, function(result)
+          schedule(function() callback(result) end)
+        end)
+      end
+      local function run(args, sequence_editor)
+        -- A todo nobody reads gets full SHAs: Git resolves a todo word like
+        -- rev-parse, so a short SHA that is also a branch name would pick
+        -- the branch (docs/gotchas.md).
+        local prefix = sequence_editor and { git_command(), "-c", "core.abbrev=no" } or { git_command() }
+        execute(vim.list_extend(prefix, args),
+          { cwd = root, text = true, sequence_editor = sequence_editor }, function(result)
+            schedule(function()
+              if result.code ~= 0 then
+                local text = vim.trim((result.stderr or "") .. "\n" .. (result.stdout or ""))
+                text = text:gsub("CurrantGit: ", "")
+                vim.notify("CurrantGit: " .. (text ~= "" and text or "git rebase failed"), vim.log.levels.WARN)
+              else
+                -- Git's own result line; with rebase.updateRefs the last
+                -- line is a ref name, so look for it.
+                local text = (result.stderr or "") .. "\n" .. (result.stdout or "")
+                local summary = text:match("(Successfully rebased[^\n]*)") or text:match("(Stopped at[^\n]*)")
+                if summary then vim.notify("CurrantGit: " .. vim.trim(summary)) end
+              end
+              for _, entry in ipairs(repository_buffers(root)) do
+                if not vim.bo[entry.buffer].modified and vim.uv.fs_stat(vim.api.nvim_buf_get_name(entry.buffer)) then
+                  vim.api.nvim_buf_call(entry.buffer, function() vim.cmd("silent edit!") end)
+                end
+              end
+              mark_changed(root)
+              if vim.api.nvim_buf_is_valid(buffer) and vim.api.nvim_get_current_buf() == buffer then
+                open_log(vim.b[buffer].currantgit_log_args, root)
+              end
+            end)
+          end)
+      end
+      -- Rebasing replays commits one by one; a merge in the range would be
+      -- flattened. --rebase-merges is left to `:Git rebase`.
+      local function no_merges(range, after)
+        git({ "rev-list", "--merges", "-n", "1", range }, function(result)
+          if result.code ~= 0 then
+            refuse(vim.trim(result.stderr or "git rev-list failed"))
+          elseif vim.trim(result.stdout or "") ~= "" then
+            refuse("a merge commit (" .. vim.trim(result.stdout):sub(1, 7) .. ") is in the way and would be flattened; use :Git rebase -i --rebase-merges")
+          else
+            after()
+          end
+        end)
+      end
+      local function start(args, sequence_editor)
+        if mode ~= "drop" then
+          run(args, sequence_editor)
+          return
+        end
+        vim.ui.select({ "Drop commit", "Cancel" }, {
+          prompt = "Drop " .. item.commit:sub(1, 7) .. " " .. item.subject
+            .. "? Its changes leave the branch; the reflog keeps it.",
+        }, function(_, choice)
+          if choice ~= 1 then return end
+          -- Still on HEAD after the prompt (docs/decisions/0016).
+          git({ "merge-base", "--is-ancestor", item.commit, "HEAD" }, function(result)
+            if result.code ~= 0 then
+              refuse(item.commit:sub(1, 7) .. " is no longer in the current branch; press r")
+              return
+            end
+            run(args, sequence_editor)
+          end)
+        end)
+      end
+      local function from_commit()
+        if #item.parents > 1 then
+          refuse(item.commit:sub(1, 7) .. " is a merge commit")
+          return
+        end
+        git({ "merge-base", "--is-ancestor", item.commit, "HEAD" }, function(result)
+          if result.code ~= 0 then
+            refuse(item.commit:sub(1, 7) .. " is not in the current branch")
+            return
+          end
+          local base = item.parents[1]
+          local args = { "rebase", "-i" }
+          if mode == "autosquash" then
+            args[#args + 1] = "--autosquash"
+          elseif mode ~= "interactive" then
+            -- The first step must be this commit (git_sequence_shim).
+            args[#args + 1] = "--no-autosquash"
+          end
+          args[#args + 1] = base or "--root"
+          local sequence_editor
+          if mode == "autosquash" then
+            sequence_editor = git_editor.sequence("keep", item.commit)
+          elseif mode ~= "interactive" then
+            sequence_editor = git_editor.sequence(mode, item.commit)
+          end
+          if base then
+            no_merges(base .. "..HEAD", function() start(args, sequence_editor) end)
+            return
+          end
+          -- No parents: a real root, or a shallow clone's boundary, whose
+          -- parents are only missing here; --root would cut it loose.
+          git({ "rev-parse", "--is-shallow-repository", "HEAD" }, function(check)
+            local shallow, head = (check.stdout or ""):match("^(%S+)\n(%x+)")
+            if check.code ~= 0 or not shallow then
+              refuse(vim.trim(check.stderr or "git rev-parse failed"))
+            elseif shallow == "true" then
+              refuse(item.commit:sub(1, 7) .. " has no parents in this shallow clone; its history is incomplete")
+            elseif mode == "drop" and head == item.commit then
+              -- Git would leave an empty commit with no message behind.
+              refuse(item.commit:sub(1, 7) .. " is the only commit")
+            else
+              no_merges("HEAD", function() start(args, sequence_editor) end)
+            end
+          end)
+        end)
+      end
+      -- Git's own checks miss a merge with a clean index: rebase ran and
+      -- deleted MERGE_HEAD. Refuse any operation in progress.
+      with_git_dir(root, function(git_dir)
+        local current = git_dir and operation.read(git_dir)
+        if not git_dir then
+          refuse("could not find the repository's Git directory")
+        elseif current then
+          refuse(operation.describe(current) .. " is in progress; finish or abort it first")
+        elseif mode == "upstream" then
+          git({ "rev-parse", "--verify", "-q", "@{upstream}" }, function(result)
+            if result.code ~= 0 then
+              refuse("the current branch has no upstream")
+              return
+            end
+            no_merges("@{upstream}..HEAD", function() run({ "rebase", "-i", "@{upstream}" }) end)
+          end)
+        else
+          from_commit()
+        end
+      end)
+    end,
     worktree_status = function(item)
       open_status(item.path)
     end,
@@ -1627,6 +1790,14 @@ attach_log = function(buffer)
   vim.keymap.set("n", "<CR>", function() dispatch_current(buffer, "commit.open") end, {
     buffer = buffer, silent = true, desc = "Open commit",
   })
+  for _, key in ipairs({ "Ri", "Rf", "Ru", "Rw", "Rm", "Rd" }) do
+    vim.keymap.set("n", key, function() dispatch_current_key(buffer, key) end, {
+      buffer = buffer, silent = true, desc = "CurrantGit rebase",
+    })
+  end
+  -- An unfinished R prefix would fall back to Replace mode after
+  -- 'timeoutlen' and fail with E21 on this read-only buffer.
+  vim.keymap.set("n", "R", "<Nop>", { buffer = buffer, desc = "CurrantGit rebase keys (Ri Rf Ru Rw Rm Rd)" })
   vim.keymap.set("n", "r", function() dispatch_current(buffer, "surface.refresh") end, {
     buffer = buffer, silent = true, desc = "Refresh log",
   })
@@ -2990,6 +3161,46 @@ function M.setup(opts)
     end,
     run = function(context)
       context.add_worktree(nil, function() open_worktrees(context.root) end)
+      return true
+    end,
+  })
+  -- Fugitive's ri/rf/ru/rw/rm/rd, under R (docs/decisions/0018).
+  for _, spec in ipairs({
+    { id = "rebase.interactive", key = "Ri", mode = "interactive", label = "rebase -i",
+      desc = "interactive rebase from this commit" },
+    { id = "rebase.autosquash", key = "Rf", mode = "autosquash", label = "autosquash",
+      desc = "squash fixup! commits from this commit, without the todo" },
+    { id = "rebase.reword", key = "Rw", mode = "reword", label = "reword", desc = "reword this commit" },
+    { id = "rebase.edit", key = "Rm", mode = "edit", label = "edit", desc = "stop at this commit to amend it" },
+    { id = "rebase.drop", key = "Rd", mode = "drop", label = "drop", desc = "drop this commit, after confirming" },
+  }) do
+    actions.register({
+      id = spec.id,
+      label = spec.label,
+      key = spec.key,
+      desc = spec.desc,
+      applies_to = { "commit" },
+      is_available = function(context, item)
+        return item and item.parents ~= nil and context and context.buffer
+          and vim.b[context.buffer].currantgit_title == "log"
+      end,
+      run = function(context, item)
+        context.rebase_from(item, spec.mode)
+        return true
+      end,
+    })
+  end
+  actions.register({
+    id = "rebase.upstream",
+    label = "rebase upstream",
+    key = "Ru",
+    desc = "interactive rebase onto the upstream",
+    applies_to = { "*" },
+    is_available = function(context)
+      return context and context.buffer and vim.b[context.buffer].currantgit_title == "log"
+    end,
+    run = function(context, item)
+      context.rebase_from(item, "upstream")
       return true
     end,
   })

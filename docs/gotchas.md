@@ -46,6 +46,24 @@ these, see [`decisions/`](decisions/).
   short hex word that is also a branch name picks the branch (verified: a
   branch named like c4's 7-char SHA made `pick <that word>` apply c1). Don't
   match `%x+` and call the rest the subject.
+  This holds for the todo Git writes itself, too: with a branch named like
+  c2's short SHA, an untouched `git rebase -i` picked the branch's commit
+  ("warning: refname ... is ambiguous") and stopped on an empty pick (git
+  2.50.1). `git -c core.abbrev=no rebase -i` writes full SHAs, which Git
+  resolves as objects. The R keys use it for every todo nobody reads
+  (tests/e2e/rebase_keys_edges.lua); Ri, Ru and `:Git rebase -i` still
+  show Git's short ones.
+
+- **`git rebase` deletes an in-progress merge whose index is clean.** After
+  `git merge --no-commit -s ours side`, `git rebase -i` ran without a word
+  and removed `MERGE_HEAD` (git 2.50.1); only a dirty index stops it.
+  Check for an operation in progress yourself before starting a rebase.
+
+- **`git rebase -i --root` never empties a branch.** Dropping the only
+  commit "Successfully rebased" onto Git's squash-onto commit: an empty
+  tree with no message, now the branch tip. And in a shallow clone the
+  boundary commit shows no parents (`%P` is empty), so `--root` turns it
+  into a real root, cut off from the history it had (git 2.50.1).
 
 - **`git show <rev>` fails if `<rev>` is also a file in the worktree**:
   `fatal: ambiguous argument 'c378533': both revision and filename`. End the
