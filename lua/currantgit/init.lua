@@ -19,6 +19,9 @@ local rpc = require("currantgit.rpc")
 
 local state = {
   closed_folds = {},
+  -- Inline commit diffs on status commit rows, per repository root:
+  -- "<section id>\0<commit>" -> parsed diff. A commit's diff never changes.
+  commit_expanded = {},
   configured = false,
   opts = {},
   errors = {},
@@ -52,6 +55,7 @@ local attach_worktrees
 local open_diff_args
 local combined_hunk_patch
 local set_buffer
+local jump_to_commits
 local attach_diff
 local attach_log
 local attach_activity
@@ -1789,6 +1793,8 @@ local function attach_status(buffer)
   map("n", "r", function() dispatch_current(buffer, "surface.refresh") end)
   map("n", "g?", function() dispatch_current(buffer, "surface.help") end)
   map("n", "=", function() dispatch_current_key(buffer, "=") end)
+  map("n", "gp", function() jump_to_commits(buffer, "unpushed", vim.v.count) end)
+  map("n", "gP", function() jump_to_commits(buffer, "unpulled", vim.v.count) end)
   for _, key in ipairs({ "cc", "ca", "ce", "cw", "cvc", "cva" }) do
     map("n", key, function() dispatch_current_key(buffer, key) end)
   end
@@ -2526,7 +2532,7 @@ local function display_path(path)
   return (path:gsub("\n", "\\n"))
 end
 
-local function render_status_body(header, branch, sections, items, expanded, op, commit_sections)
+local function render_status_body(header, branch, sections, items, expanded, op, commit_sections, commit_expanded)
   local ui = config.get().ui
   local lines = { header }
   local line_items = {}
@@ -2714,7 +2720,28 @@ local function render_status_body(header, branch, sections, items, expanded, op,
       lines[#lines + 1] = item.commit:sub(1, 7) .. " " .. item.subject:gsub("%c", " ")
       highlight(#lines, 0, 7, "CurrantGitBlameHash")
       line_items[#lines] = item
-      fold_levels[#lines] = 1
+      item_sections[#lines] = commits.id
+      -- `=` shows the commit's diff under its row, as its own fold.
+      local expansion = commit_expanded and commit_expanded[commits.id .. "\0" .. item.commit]
+      if expansion and #expansion.lines > 0 then
+        fold_levels[#lines] = ">2"
+        local offset = #lines
+        diff_regions[#diff_regions + 1] = { start_row = offset, lines = expansion.lines }
+        for diff_line, text in ipairs(expansion.lines) do
+          lines[offset + diff_line] = text
+          local level = expansion.fold_levels[diff_line]
+          if level == nil or level == vim.NIL then level = 0 end
+          fold_levels[offset + diff_line] = offset_fold_level(level, 2)
+          local diff_item = expansion.line_items[diff_line]
+          if diff_item and diff_item ~= vim.NIL then
+            line_items[offset + diff_line] = diff_item
+            item_sections[offset + diff_line] = commits.id
+          end
+        end
+        fold_levels[offset + #expansion.lines] = "<2"
+      else
+        fold_levels[#lines] = 1
+      end
     end
     lines[#lines + 1] = ""
     fold_levels[#lines] = "<1"
@@ -2761,7 +2788,7 @@ local function rerender_status(buffer)
   local cursor = window ~= -1 and vim.api.nvim_win_get_cursor(window)
   local lines, line_items, fold_levels, section_nodes, highlights, item_sections, diff_regions =
     render_status_body(parsed.header, parsed.branch, parsed.sections, parsed.items, expanded, parsed.operation,
-      parsed.commit_sections)
+      parsed.commit_sections, state.commit_expanded[parsed.root])
   set_buffer(lines, parsed.items, "status", line_items, parsed.root, fold_levels, highlights, nil, {
     item_sections = item_sections,
     diff_regions = diff_regions,
@@ -2785,6 +2812,71 @@ end
 -- docs/issues/0004's safety boundary. `generation` guards against a
 -- slow-to-arrive expand response being applied after a newer render (a
 -- refresh, or a different toggle) has already superseded it.
+-- `=` on a status commit row: the commit's diff (against its first parent
+-- for a merge) under the row. Historical hunks: nothing in it stages.
+local function toggle_commit_diff(buffer, section_id, item)
+  local parsed = vim.b[buffer].currantgit_status_parsed
+  if not parsed or type(section_id) ~= "string" then return end
+  local root = parsed.root
+  local key = section_id .. "\0" .. item.commit
+  local expanded = state.commit_expanded[root] or {}
+  state.commit_expanded[root] = expanded
+  if expanded[key] then
+    expanded[key] = nil
+    rerender_status(buffer)
+    return
+  end
+  local generation = vim.b[buffer].currantgit_status_generation or 0
+  execute({ git_command(), "show", "--format=", "--patch", "--no-color", "--no-ext-diff",
+    "--diff-merges=first-parent", item.commit, "--" }, { cwd = root, text = true }, function(result)
+    schedule(function()
+      if result.code ~= 0 then
+        vim.notify("CurrantGit: " .. vim.trim(result.stderr or "git show failed"), vim.log.levels.WARN)
+        return
+      end
+      if not vim.api.nvim_buf_is_valid(buffer)
+        or (vim.b[buffer].currantgit_status_generation or 0) ~= generation then return end
+      local diff_lines, diff_fold_levels, diff_line_items = diff.parse(result.stdout or "", { mode = "historical" })
+      if #diff_lines == 0 or (#diff_lines == 1 and diff_lines[1] == "") then
+        vim.notify("CurrantGit: " .. item.commit:sub(1, 7) .. " changes no files")
+        return
+      end
+      expanded[key] = { lines = diff_lines, fold_levels = diff_fold_levels, line_items = diff_line_items }
+      rerender_status(buffer)
+    end)
+  end)
+end
+
+-- Fugitive's gp/gP: the [count]th commit row (default the first) of the
+-- first Unpushed/Unpulled section, its fold opened.
+jump_to_commits = function(buffer, kind, count)
+  local line_items = vim.b[buffer].currantgit_line_items or {}
+  local item_sections = vim.b[buffer].currantgit_item_sections or {}
+  local heading
+  for line = 1, vim.api.nvim_buf_line_count(buffer) do
+    local item = line_items[line]
+    if type(item) == "table" and item.kind == "section" and item.section_kind == kind then
+      heading = line
+      break
+    end
+  end
+  if not heading then
+    vim.notify("CurrantGit: no " .. (kind == "unpushed" and "Unpushed" or "Unpulled") .. " section")
+    return
+  end
+  local section_id = line_items[heading].id
+  local rows = {}
+  for line = heading + 1, vim.api.nvim_buf_line_count(buffer) do
+    local item = line_items[line]
+    if item_sections[line] ~= section_id then break end
+    if type(item) == "table" and item.kind == "commit" then rows[#rows + 1] = line end
+  end
+  local target = rows[math.min(math.max(count, 1), #rows)] or heading
+  vim.cmd("normal! m'")
+  vim.api.nvim_win_set_cursor(0, { target, 0 })
+  vim.cmd("normal! zv")
+end
+
 local function toggle_item_diff(buffer, section_kind, item)
   local key = status_expand_key(section_kind, item.path)
   local expanded = vim.b[buffer].currantgit_expanded or {}
@@ -3026,7 +3118,8 @@ open_status = function(root, mods)
           load_commit_sections(root, function(commit_sections)
           if request ~= state.status_request then return end
           local lines, line_items, fold_levels, section_nodes, highlights, item_sections, diff_regions =
-            render_status_body(header, branch, sections, items, expanded, op, commit_sections)
+            render_status_body(header, branch, sections, items, expanded, op, commit_sections,
+              state.commit_expanded[root])
           local buffer = set_buffer(lines, items, "status", line_items, root, fold_levels, highlights, mods, {
             item_sections = item_sections,
             diff_regions = diff_regions,
@@ -3560,6 +3653,21 @@ function M.setup(opts)
       else
         context.stage(item)
       end
+      return true
+    end,
+  })
+  actions.register({
+    id = "commit.toggle_diff",
+    label = "toggle diff",
+    key = "=",
+    desc = "show the commit's diff under it",
+    applies_to = { "commit" },
+    is_available = function(context)
+      return context and context.buffer and vim.b[context.buffer].currantgit_title == "status"
+        and type(current_item_section(context.buffer)) == "string"
+    end,
+    run = function(context, item)
+      toggle_commit_diff(context.buffer, current_item_section(context.buffer), item)
       return true
     end,
   })
