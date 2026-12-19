@@ -329,3 +329,25 @@ these, see [`decisions/`](decisions/).
   resolver's region actions own `conflict.*`; file-level conflict actions
   live under `conflict-file.*`. Check `rg 'id = "<id>"'` and the tables
   in lua/currantgit/conflict.lua before choosing a new ID.
+
+- **`git branch <name>` expands `@{-N}` inside the name, and
+  `check-ref-format --branch` accepts it.** In Git 2.50.1, with `main` as
+  the previously checked-out branch, `git branch -- '@{-1}x' main` created
+  `mainx` (`@{-1}` is the previous branch), and
+  `git check-ref-format --branch '@{-1}x'` exits 0 and prints the expanded
+  name. A bare `@` is a legal branch name (`refs/heads/@`), but
+  `git switch @` means HEAD. To create exactly the typed name, compare
+  `check-ref-format --branch`'s output with the input
+  (docs/decisions/0016).
+
+- **`git switch --track <refname>` names the local branch wrongly for a
+  remote whose name contains `/`.** With remote `a/b`,
+  `git switch --track refs/remotes/a/b/feat` created `b/feat` (Git 2.50.1),
+  though `git help switch` says the name comes from the refspec (`feat`).
+  Derive the name and pass `-c <name>`.
+
+- **A branch name starting with `-` can exist, and `git switch` reads it as
+  an option even after `--`.** `git branch` refuses such names, but
+  `update-ref` and fetches create them. `git switch -- --orphan=x` started
+  an orphan branch and emptied the index and work tree; `git switch -- -`
+  is `@{-1}`. `git branch -d -- <name>` is safe, `git switch` is not.
