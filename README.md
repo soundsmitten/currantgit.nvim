@@ -62,8 +62,9 @@ list, `cw` checks a branch out in a new worktree. See
 During a rebase, status shows the plan: the steps done, where Git stopped,
 and what is left, as a fold. See `:help currantgit-rebase-plan`.
 
-From a log row, `Ri`, `Rf`, `Ru`, `Rw`, `Rm` and `Rd` start Fugitive's
-rebases (interactive, autosquash, onto upstream, reword, edit, drop). They
+From a log row, `Ri`, `Rf`, `Ru`, `Rp`, `Rw`, `Rm` and `Rd` start Fugitive's
+rebases (interactive, autosquash, onto upstream, onto the push target,
+reword, edit, drop). They
 are under `R` because `r` is refresh. See `:help currantgit-log-rebase`.
 
 ## Product shape
