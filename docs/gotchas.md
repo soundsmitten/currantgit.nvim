@@ -389,3 +389,11 @@ these, see [`decisions/`](decisions/).
   `<<<<<<<<<`; a parser fixed at 7 sees no markers and counts the file as
   resolved. Read the attribute with `git check-attr` and pass
   `--marker-size` to `merge-file`.
+
+- **`fnameescape()` does not make a newline safe in an Ex command.** Git
+  allows a newline in a path; `vim.cmd("edit " .. vim.fn.fnameescape(p))`
+  splits at it and runs the rest as a second command (E94). Open files
+  with `nvim_cmd({ cmd = "edit", args = { p }, magic = { file = false } })`
+  (`panes.edit`), which also stops `%` and `#` in a name from expanding.
+  Buffer lines cannot hold a newline either (`nvim_buf_set_lines` errors),
+  so a rendered path must be escaped for display and never parsed back.

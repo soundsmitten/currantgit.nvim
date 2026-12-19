@@ -10,6 +10,7 @@ local diff_syntax = require("currantgit.diff_syntax")
 local git_editor = require("currantgit.git_editor")
 local git_log = require("currantgit.log")
 local git_branches = require("currantgit.branches")
+local panes = require("currantgit.panes")
 local navigation = require("currantgit.navigation")
 local operation = require("currantgit.operation")
 local rpc = require("currantgit.rpc")
@@ -569,7 +570,7 @@ local function action_context(buffer)
       if item.change_kind == "deleted" then
         open_deleted(item, root)
       else
-        vim.cmd("edit " .. vim.fn.fnameescape(root .. "/" .. item.path))
+        panes.edit("edit", root .. "/" .. item.path)
         navigation.visit(0)
       end
     end,
@@ -1066,7 +1067,7 @@ open_blame = function(path, root)
     source_buffer = blamed_source
   end
   if vim.fn.fnamemodify(vim.api.nvim_buf_get_name(source_buffer), ":.") ~= path then
-    vim.cmd("edit " .. vim.fn.fnameescape(root .. "/" .. path))
+    panes.edit("edit", root .. "/" .. path)
     source_buffer = vim.api.nvim_get_current_buf()
   end
   execute({ git_command(), "blame", "--line-porcelain", "--", path }, {
@@ -1967,6 +1968,13 @@ end
 -- currantgit_status_parsed) can call this directly to re-render without a
 -- round-trip, which is what makes toggling a single item's inline diff (or
 -- restoring expansion state after a refresh) cheap.
+-- A path as a status row shows it. Git allows a newline in a path, but a
+-- buffer line cannot hold one, so it is shown as `\n`; the item keeps the
+-- real path and every action uses that.
+local function display_path(path)
+  return (path:gsub("\n", "\\n"))
+end
+
 local function render_status_body(header, branch, sections, items, expanded, op)
   local ui = config.get().ui
   local lines = { header }
@@ -2028,7 +2036,7 @@ local function render_status_body(header, branch, sections, items, expanded, op)
         line_items[#lines] = node
         fold_levels[#lines] = ">1"
         for _, item in ipairs(section.items) do
-          local label = item.old_path and (item.old_path .. " -> " .. item.path) or item.path
+          local label = display_path(item.old_path and (item.old_path .. " -> " .. item.path) or item.path)
           local marker = ui.icons[item.change_kind] or item.status
           local note = item.kind == "conflict-file" and conflict.describe(item)
           lines[#lines + 1] = string.format("%s %s", marker, label) .. (note and "  " .. note or "")
