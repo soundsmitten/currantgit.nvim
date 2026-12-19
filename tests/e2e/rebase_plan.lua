@@ -61,13 +61,16 @@ return {
     fixture = editing,
     run = function(s)
       s:open_status()
+      local row = "        pick " .. s.stopped.c5 .. " c5"
+      s:wait("plan drawn", function() return find_line(s, row) ~= nil end)
+      s:settle()
+      local _, last = find_line(s, row)
       s:search("Rebase plan (")
       s:keys("zc")
-      s:wait("plan folds", function() return s:eval("vim.fn.foldclosed('.')") ~= -1 end)
-      local closed_end = s:eval("vim.fn.foldclosedend('.')")
-      local _, last = find_line(s, " c5")
       -- Through the blank line after it, as the Changes sections fold.
-      equal(closed_end, last + 1, "fold covers every step")
+      s:wait("plan folds through its last step", function()
+        return s:eval("vim.fn.foldclosed('.')") ~= -1 and s:eval("vim.fn.foldclosedend('.')") == last + 1
+      end)
     end,
   },
   {
