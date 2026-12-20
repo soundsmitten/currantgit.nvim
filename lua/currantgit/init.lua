@@ -56,6 +56,8 @@ local open_diff_args
 local combined_hunk_patch
 local set_buffer
 local jump_to_commits
+local visual_R
+local follow_folds
 local attach_diff
 local attach_log
 local attach_activity
@@ -1810,6 +1812,40 @@ sync_status_rebase_keys = function(buffer)
   return on_commit
 end
 
+-- Vim's Visual `R` replaces the selected lines, which a read-only surface
+-- refuses with E21. CurrantGit's R keys act on one row, so say that.
+visual_R = function()
+  vim.cmd("normal! \27")
+  vim.notify("CurrantGit: R acts on one row: Ri Rf Ru Rp Rw Rm Rd on a commit, R on a conflict")
+end
+
+-- zc/zo/za and friends change the row shown under the cursor without
+-- moving it, so no CursorMoved fires (docs/gotchas.md). SafeState runs
+-- once Neovim is idle again; when the row shown has changed, run the
+-- surface's CursorMoved work for it.
+follow_folds = function(buffer, group, callback)
+  local last
+  vim.api.nvim_create_autocmd("CursorMoved", {
+    group = group, buffer = buffer,
+    callback = function()
+      last = vim.api.nvim_get_current_win() .. ":" .. tostring(cursor_row(0, buffer))
+    end,
+  })
+  vim.api.nvim_create_autocmd("SafeState", {
+    group = group,
+    callback = function()
+      -- Not buffer-local, so not removed with the buffer: a wiped status
+      -- would leave one behind per :Git. Returning true deletes it.
+      if not vim.api.nvim_buf_is_valid(buffer) then return true end
+      if vim.api.nvim_get_current_buf() ~= buffer or vim.api.nvim_get_mode().mode ~= "n" then return end
+      local now = vim.api.nvim_get_current_win() .. ":" .. tostring(cursor_row(0, buffer))
+      if now == last then return end
+      last = now
+      callback()
+    end,
+  })
+end
+
 local function attach_status(buffer)
   navigation.visit(0)
   local map = function(mode, lhs, rhs)
@@ -1865,24 +1901,23 @@ local function attach_status(buffer)
   for _, key in ipairs({ "s", "u", "-", "X" }) do
     map("x", key, function() dispatch_selection(buffer, key, vim.v.count) end)
   end
+  map("x", "R", function() visual_R() end)
   local group = vim.api.nvim_create_augroup("CurrantGitStatus" .. buffer, { clear = true })
-  vim.api.nvim_create_autocmd("CursorMoved", {
-    group = group,
-    buffer = buffer,
-    callback = function()
-      sync_status_rebase_keys(buffer)
-      -- Skip while the cursor is inside the action list itself: it has no
-      -- line item, so recomputing there would shrink the list to the
-      -- item-less actions out from under the cursor while the user is
-      -- reading or yanking it.
-      local footer_start = vim.b[buffer].currantgit_footer_start
-      local cursor_line = vim.api.nvim_win_get_cursor(0)[1]
-      if type(footer_start) == "number" and cursor_line >= footer_start then
-        return
-      end
-      update_discovery(buffer)
-    end,
-  })
+  local function follow()
+    sync_status_rebase_keys(buffer)
+    -- Skip while the cursor is inside the action list itself: it has no
+    -- line item, so recomputing there would shrink the list to the
+    -- item-less actions out from under the cursor while the user is
+    -- reading or yanking it.
+    local footer_start = vim.b[buffer].currantgit_footer_start
+    local cursor_line = vim.api.nvim_win_get_cursor(0)[1]
+    if type(footer_start) == "number" and cursor_line >= footer_start then
+      return
+    end
+    update_discovery(buffer)
+  end
+  vim.api.nvim_create_autocmd("CursorMoved", { group = group, buffer = buffer, callback = follow })
+  follow_folds(buffer, group, follow)
   update_discovery(buffer)
 end
 
@@ -1913,6 +1948,7 @@ attach_log = function(buffer)
   -- An unfinished R prefix would fall back to Replace mode after
   -- 'timeoutlen' and fail with E21 on this read-only buffer.
   vim.keymap.set("n", "R", "<Nop>", { buffer = buffer, desc = "CurrantGit rebase keys (Ri Rf Ru Rp Rw Rm Rd)" })
+  vim.keymap.set("x", "R", function() visual_R() end, { buffer = buffer, silent = true, desc = "CurrantGit" })
   vim.keymap.set("n", "r", function() dispatch_current(buffer, "surface.refresh") end, {
     buffer = buffer, silent = true, desc = "Refresh log",
   })
@@ -1957,14 +1993,13 @@ attach_branches = function(buffer)
   map("r", function() dispatch_current(buffer, "surface.refresh") end, "Refresh branches")
   map("g?", function() dispatch_current(buffer, "surface.help") end, "Branches help")
   local group = vim.api.nvim_create_augroup("CurrantGitBranches" .. buffer, { clear = true })
-  vim.api.nvim_create_autocmd("CursorMoved", {
-    group = group, buffer = buffer,
-    callback = function()
-      local footer_start = vim.b[buffer].currantgit_footer_start
-      if type(footer_start) == "number" and vim.api.nvim_win_get_cursor(0)[1] >= footer_start then return end
-      update_discovery(buffer)
-    end,
-  })
+  local function follow()
+    local footer_start = vim.b[buffer].currantgit_footer_start
+    if type(footer_start) == "number" and vim.api.nvim_win_get_cursor(0)[1] >= footer_start then return end
+    update_discovery(buffer)
+  end
+  vim.api.nvim_create_autocmd("CursorMoved", { group = group, buffer = buffer, callback = follow })
+  follow_folds(buffer, group, follow)
 end
 
 -- Closed folds survive a re-render (docs/iterations/0044). A fold is
@@ -1993,10 +2028,14 @@ local function row_keys(buffer)
   local line_items = vim.b[buffer].currantgit_line_items or {}
   local sections = vim.b[buffer].currantgit_item_sections or {}
   local keys, hunk_keys, twins = {}, {}, {}
+  -- Hunk IDs restart in each diff: two commits' diffs under status both
+  -- have a.txt's diff:hunk:1, so a hunk is told apart by the row it is
+  -- under too.
+  local owner = 0
   for line = 1, vim.api.nvim_buf_line_count(buffer) do
     local item = line_items[line]
     if type(item) == "table" and item.kind == "hunk" then
-      local identity = table.concat({ tostring(item.mode), tostring(item.path), tostring(item.id) }, "\0")
+      local identity = table.concat({ owner, tostring(item.mode), tostring(item.path), tostring(item.id) }, "\0")
       if hunk_keys[identity] == nil then
         local key = fold_key(item)
         if key then twins[key] = (twins[key] or 0) + 1 end
@@ -2004,6 +2043,7 @@ local function row_keys(buffer)
       end
       keys[line] = hunk_keys[identity] or nil
     else
+      if type(item) == "table" then owner = line end
       keys[line] = fold_key(item, sections[line])
     end
   end
@@ -2011,20 +2051,35 @@ local function row_keys(buffer)
 end
 
 -- The keys of the closed folds in `window`, which shows `buffer`. A fold
--- closed inside another closed fold cannot be seen, and is not kept.
+-- closed inside another closed fold is hidden from foldclosed(), so each
+-- closed fold is opened one level to look inside it, and closed again
+-- afterwards, innermost first; the view is put back as it was.
 local function closed_fold_keys(buffer, window)
   local keys = {}
   vim.api.nvim_win_call(window, function()
     if vim.wo.foldmethod ~= "expr" then return end
     local rows = row_keys(buffer)
-    local line, count = 1, vim.api.nvim_buf_line_count(buffer)
-    while line <= count do
-      if vim.fn.foldclosed(line) == line then
-        if rows[line] then keys[rows[line]] = true end
-        line = vim.fn.foldclosedend(line)
+    local view = vim.fn.winsaveview()
+    local opened = {}
+    local function scan(first, last)
+      local line = first
+      while line <= last do
+        if vim.fn.foldclosed(line) == line then
+          local fold_end = vim.fn.foldclosedend(line)
+          if rows[line] then keys[rows[line]] = true end
+          if pcall(vim.cmd, line .. "foldopen") and vim.fn.foldclosed(line) ~= line then
+            opened[#opened + 1] = line
+            -- The fold's own first line is its row; look at what it holds.
+            scan(line + 1, fold_end)
+          end
+          line = fold_end
+        end
+        line = line + 1
       end
-      line = line + 1
     end
+    scan(1, vim.api.nvim_buf_line_count(buffer))
+    for index = #opened, 1, -1 do pcall(vim.cmd, opened[index] .. "foldclose") end
+    vim.fn.winrestview(view)
   end)
   return keys
 end
@@ -2154,7 +2209,20 @@ set_buffer = function(lines, items, title, line_items, root, fold_levels, highli
     close_folds(buffer, closed_folds)
     for window, keys in pairs(other_windows) do
       if vim.api.nvim_win_is_valid(window) and vim.api.nvim_win_get_buf(window) == buffer then
-        vim.api.nvim_win_call(window, function() close_folds(buffer, keys) end)
+        vim.api.nvim_win_call(window, function()
+          -- This window's folds were computed when the lines were
+          -- replaced, from the old fold levels, and keep old closed flags:
+          -- `:foldclose` would close stale folds, or none inside one
+          -- closed over it. Recompute them all open (zX), as setting
+          -- 'foldexpr' does in the current window.
+          local view = vim.fn.winsaveview()
+          if vim.wo.foldmethod == "expr" then
+            vim.wo.foldlevel = 99
+            vim.cmd("normal! zX")
+          end
+          close_folds(buffer, keys)
+          vim.fn.winrestview(view)
+        end)
       end
     end
     state.closed_folds[buffer] = nil
