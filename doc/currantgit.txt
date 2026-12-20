@@ -80,7 +80,10 @@ and keys read the cursor of the window you are in. The "Available actions"
 list follows the row you see, also when `zc` or `zo` change it without
 moving the cursor.
 Section headings include their current item count, while the item identity and
-available actions remain attached to the item below the heading. On a clean
+available actions remain attached to the item below the heading. With
+`ui.show_counts = false` in |currantgit-setup| no heading carries a count:
+"Changes", the change sections, Unpushed and Unpulled, the rebase plan and
+the branch list's sections. On a clean
 repository the "Changes" heading and its sections are omitted entirely rather
 than shown with a zero count.
 
@@ -113,7 +116,8 @@ target gets its own sections only when it differs from the upstream (a
 triangular workflow, see |currantgit-log-rebase| `Rp`). With neither
 resolved but a remote configured, "Unpushed to *" lists the commits on no
 remote (`HEAD --not --remotes`). Each section is a fold and lists at most 256
-commits (the count then reads `256+`). Detached HEAD shows none. Nothing is
+commits (the count then reads `256+`; with `ui.show_counts = false` a last
+row reads `(more not shown)`). Detached HEAD shows none. Nothing is
 fetched: the sections compare with the remote-tracking refs as they are.
 
 <CR>                    On a commit row, open the commit (`commit.open`).

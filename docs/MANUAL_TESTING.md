@@ -639,9 +639,13 @@ In a scratch Neovim with this checkout on the runtimepath
 - [ ] **G-1** `:lua require("currantgit").setup({ ui = { title = "My Git" } })`
   then `:Git`: the header is prefixed with `My Git`.
 - [ ] **G-2** `ui.icons = { modified = "~" }`: modified rows show `~`.
-- [ ] **G-3** `ui.show_counts = false`: the `Changes` heading has no count.
-  (Observed on the scratch copy: the section headings, `Staged changes (2)`
-  and so on, keep theirs.)
+- [ ] **G-3** `ui.show_counts = false`: no heading has a count. Status shows
+  `Changes`, `Staged changes`, `Unstaged changes`, `Untracked files`,
+  `Unpushed to origin/main`; `:Git branch` shows `Local` and `Remote`; during
+  a rebase (section 15) the plan heading is just `Rebase plan`. `=` and `zc`
+  on them still fold, and folds survive `r`. (A list cut at 256 commits ends
+  in a `(more not shown)` row instead of `256+`; the e2e suite covers it.) Per-file conflict counts
+  (`0/2`) are not heading counts and stay.
 - [ ] **G-4** `conflict = { layout = "single" }`: in kitchen, `<CR>` on a
   conflict opens the result pane alone; `gl` gives three.
 - [ ] **G-5** Highlight overrides: `:hi CurrantGitHeading guifg=red` before

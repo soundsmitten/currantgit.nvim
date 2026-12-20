@@ -70,7 +70,10 @@ end
 
 -- Lines, line → item, fold levels and highlights. Rows read like
 -- `git branch -vv`: marker, name, commit, [upstream: track], subject.
-function M.render(items)
+-- `options.show_counts` (default true) puts each section's count on its
+-- heading.
+function M.render(items, options)
+  local show_counts = not (options and options.show_counts == false)
   local sections = {
     { label = "Local", kind = "local-branch", items = {} },
     { label = "Remote", kind = "remote-branch", items = {} },
@@ -90,7 +93,7 @@ function M.render(items)
     if #section.items > 0 then
       lines[#lines + 1] = ""
       fold_levels[#lines] = 0
-      lines[#lines + 1] = string.format("%s (%d)", section.label, #section.items)
+      lines[#lines + 1] = show_counts and string.format("%s (%d)", section.label, #section.items) or section.label
       fold_levels[#lines] = ">1"
       line_items[#lines] = {
         id = "branches:section:" .. section.kind,
@@ -100,7 +103,7 @@ function M.render(items)
         capabilities = { "collapse" },
       }
       highlight(0, #section.label, "CurrantGitHeading")
-      highlight(#section.label + 1, #lines[#lines], "CurrantGitCount")
+      if show_counts then highlight(#section.label + 1, #lines[#lines], "CurrantGitCount") end
       for _, item in ipairs(section.items) do
         local marker = item.head and "*" or item.elsewhere and "+" or " "
         local name = display(item.name)
