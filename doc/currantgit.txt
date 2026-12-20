@@ -139,7 +139,8 @@ Ri Rf Ru Rp Rw Rm Rd    On a commit row, the log's rebase keys
                         conflict, at once. In Visual or Select mode `R`
                         (Vim's replace, which a read-only surface cannot do)
                         only says this; the same goes for the log, the diff
-                        view, the branch list and the worktree list.
+                        view, the branch list, the worktree list and
+                        the activity view.
 
 Differences from Fugitive: `gp` and `gP` take a [count] of commits, not
 files; no sections on a detached HEAD; "Unpushed to *"

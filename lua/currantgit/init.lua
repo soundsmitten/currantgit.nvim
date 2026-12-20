@@ -3429,6 +3429,7 @@ attach_activity = function(buffer)
   map("=", "activity.toggle_output", "Toggle command output")
   map("r", "surface.refresh", "Refresh activity")
   map("g?", "surface.help", "Activity help")
+  visual_R(buffer)
   local group = vim.api.nvim_create_augroup("CurrantGitActivity" .. buffer, { clear = true })
   vim.api.nvim_create_autocmd("CursorMoved", {
     group = group, buffer = buffer,

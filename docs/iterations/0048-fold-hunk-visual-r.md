@@ -12,7 +12,8 @@ Slice: the two gaps iteration 0047 left open.
   `\0inner`. Closing both the body and then the hunk is remembered as
   both.
 - `R` in Visual or Select mode was Vim's replace, E21 on a read-only
-  buffer, in the diff view, the branch list and the worktree list (and in
+  buffer, in the diff view, the branch list, the worktree list and the activity
+  view (and in
   Select mode in status and the log). All of these now share one
   `visual_R(buffer)` map for `x` and `s` that leaves the mode and says what
   the R keys do.

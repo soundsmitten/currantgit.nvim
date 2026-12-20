@@ -146,6 +146,19 @@ return {
     end,
   },
   {
+    name = "fold gaps: Visual and Select R in the activity view say what R does, with no E21",
+    fixture = branches,
+    run = function(s)
+      s:open_status()
+      s:keys(":GitActivity<CR>")
+      s:wait("activity", function() return s:eval("vim.b.currantgit_title") == "activity" end)
+      s:settle()
+      s:keys("gg")
+      visual_R_explained(s, "VR", "Visual R")
+      visual_R_explained(s, "ghR", "Select R")
+    end,
+  },
+  {
     name = "fold gaps: Select R in status and the log says what R does, with no E21",
     fixture = branches,
     run = function(s)
