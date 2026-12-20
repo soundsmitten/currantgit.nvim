@@ -35,6 +35,7 @@ docs/CurrantGit-PRD.md  product contract and phased plan
 docs/architecture.md    architecture and extension contracts
 docs/development.md     staged development and anti-drift protocol
 docs/gotchas.md         empirical Git/Neovim landmines, verified not assumed
+docs/MANUAL_TESTING.md  by-hand checklist of every user-facing feature
 docs/decisions/          numbered ADRs for decisions that constrain later work
 docs/iterations/         per-slice outcome notes
 docs/issues/             local issue proposals and discussion drafts

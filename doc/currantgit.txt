@@ -145,8 +145,7 @@ Ri Rf Ru Rp Rw Rm Rd    On a commit row, the log's rebase keys
 Differences from Fugitive: `gp` and `gP` take a [count] of commits, not
 files; no sections on a detached HEAD; "Unpushed to *"
 appears with any remote configured (Fugitive wants `origin` or the push
-remote); hashes are 7 characters, not `%h`; `=` on a commit row does nothing
-(Fugitive shows its diff inline); exactly 256 commits reads `(256)`, not
+remote); hashes are 7 characters, not `%h`; exactly 256 commits reads `(256)`, not
 `(255+)`.
 
                                                         *currantgit-quit*
@@ -513,9 +512,6 @@ CurrantGitConflictMarker        Marker lines (dimmed, still real text)
 CurrantGitConflictFiller        Hatched filler (faint, instead of DiffDelete)
 CurrantGitConflictResult        Diff colors in the result pane (none, so
                                 only the region tints show)
-
-Markers are assumed to be the default 7 characters; a custom
-`conflict-marker-size` attribute is not read yet.
 
 DIFF SPLIT                                              *currantgit-diff-split*
 
