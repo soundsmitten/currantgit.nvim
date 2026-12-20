@@ -487,9 +487,18 @@ these, see [`decisions/`](decisions/).
   cannot hold a string with a NUL, and a sparse list read back from `b:`
   has `vim.NIL` in its gaps, not `nil`.
   `zc`/`zo` change the row shown without moving the cursor and fire no
-  CursorMoved (0.12.4): anything synced on CursorMoved goes stale. Status's
-  per-row R keys re-check the row when `R` is pressed (`status_R`), and
-  the action footer stays stale until the cursor moves.
+  CursorMoved (0.12.4): anything synced on CursorMoved goes stale.
+  `follow_folds` re-checks the row shown on SafeState; status's `R` also
+  re-checks when pressed (`status_R`). A fold closed inside a closed fold
+  is invisible to `foldclosed()`; `closed_fold_keys` opens each closed fold
+  one level to look, then closes it again. And a jump (CTRL-O, `G`, `'x`)
+  opens the fold it lands in, by the default 'foldopen': a test that comes
+  back with CTRL-O sees folds open for that reason, not a CurrantGit bug.
+  Other windows on a buffer compute their folds at `nvim_buf_set_lines`
+  time, from whatever `b:` fold levels exist then, and keep old closed
+  flags; set_buffer assigns the new levels after the lines, so those
+  windows hold stale folds until `zX` recomputes them. And a stale SafeState
+  autocmd outlives `:bwipeout` (it is global): return true to delete it.
 
 - **`bufwinid()` is the first window in the tab showing the buffer, not
   the current one.** With status in two splits, reading the cursor through

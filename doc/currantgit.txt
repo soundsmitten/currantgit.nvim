@@ -60,8 +60,10 @@ A fold you close stays closed when status, the diff view or the branch
 list re-renders (`r`, an action, or the refresh when you come back to it),
 and folds you left open stay open. A fold is remembered by what it holds (a
 section, a file's inline diff, a hunk's text), not by its line, so it
-follows its rows when the lines around them change. A fold closed inside
-another closed fold is not remembered.
+follows its rows when the lines around them change. Folds closed inside
+another closed fold are remembered too: `zo` on the outer one after a
+refresh shows them still closed. (A jump such as CTRL-O opens the fold it
+lands in, as 'foldopen' says; that is Vim, not a refresh.)
 Inside a closed fold, keys act on the fold's first line, the one you see,
 not on the hidden row the cursor may be on (a refresh that shifts lines
 under the cursor can leave it there), but only when the fold is that row's
@@ -69,7 +71,9 @@ own: a heading, a file with its inline diff, a hunk. `zc` on a file row
 folds the run of file rows under the heading; on that fold, keys do
 nothing. In Visual mode a selection over a closed fold still covers the
 whole fold, as in Vim. Each window on a surface keeps its own closed folds,
-and keys read the cursor of the window you are in.
+and keys read the cursor of the window you are in. The "Available actions"
+list follows the row you see, also when `zc` or `zo` change it without
+moving the cursor.
 Section headings include their current item count, while the item identity and
 available actions remain attached to the item below the heading. On a clean
 repository the "Changes" heading and its sections are omitted entirely rather
@@ -127,7 +131,9 @@ Ri Rf Ru Rp Rw Rm Rd    On a commit row, the log's rebase keys
                         These keys are mapped only while the cursor is on a
                         commit row (docs/decisions/0019). There `R` alone
                         does nothing; on every other row `R` restores a
-                        conflict, at once.
+                        conflict, at once. In Visual mode `R` (Vim's
+                        replace-lines, which a read-only surface cannot do)
+                        only says this; the same goes for the log.
 
 Differences from Fugitive: `gp` and `gP` take a [count] of commits, not
 files; no sections on a detached HEAD; "Unpushed to *"
