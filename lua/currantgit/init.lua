@@ -418,12 +418,11 @@ combined_hunk_patch = function(hunks)
     table.sort(by_header[header], function(a, b) return a.old_start < b.old_start end)
     for _, hunk in ipairs(by_header[header]) do
       local body = vim.split(hunk.patch, "\n", { plain = true })
-      -- diff.parse leaves trailing empty strings (the patch's final
-      -- newline, and the last hunk's buffer padding). A bare empty line
-      -- mid-patch would be read as an empty context line, so drop them;
-      -- real context lines always carry their leading space.
+      -- A hunk's patch is its counted rows and a final newline: drop only
+      -- the empty string that newline leaves. An empty row before it is a
+      -- blank context line (diff.suppressBlankEmpty), part of the hunk.
       local last = #body
-      while last > #hunk.header_lines and body[last] == "" do last = last - 1 end
+      if last > #hunk.header_lines and body[last] == "" then last = last - 1 end
       for index = #hunk.header_lines + 1, last do lines[#lines + 1] = body[index] end
     end
   end
@@ -2017,8 +2016,9 @@ local function fold_key(item, section)
   if item.kind == "hunk" and type(item.patch) == "string" then
     local header = item.patch:sub(1, 2) == "@@" and 1 or item.patch:find("\n@@", 1, true)
     local body = header and item.patch:find("\n", header + 1, true)
-    -- The last hunk's patch also holds the diff's trailing blank line:
-    -- without trimming it, a hunk's key would change when it becomes last.
+    -- A combined (`@@@`) hunk's patch runs to the next header, so the last
+    -- one also holds the diff's trailing blank line: without trimming it,
+    -- its key would change when it becomes last.
     return table.concat({ "hunk", tostring(item.mode), tostring(item.path),
       ((body and item.patch:sub(body + 1) or item.patch):gsub("\n+$", "")) }, "\0")
   end
@@ -2083,9 +2083,9 @@ local function fold_start(fold_levels, rows, line)
 end
 
 -- Every fold start in `buffer`, by line: { depth, key }. Only a row's first
--- unmarked fold gets its key: with diff.suppressBlankEmpty a blank context
--- line is empty, level 0, and cuts a hunk's body into pieces that all start
--- on rows of that hunk; only its first piece is remembered.
+-- unmarked fold gets its key: should a level-0 row ever cut one item's rows
+-- into pieces, each a fold of its own, only the first piece is remembered
+-- rather than all of them under one key.
 local function fold_starts(buffer, rows)
   local fold_levels = vim.b[buffer].currantgit_fold_levels or {}
   local starts, seen = {}, {}

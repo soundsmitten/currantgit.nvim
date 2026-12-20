@@ -296,13 +296,21 @@ these, see [`decisions/`](decisions/).
   is no longer a branch falls through to a tag or commit of that name,
   detached. A branch wins over a tag of the same name.
 
-- **`diff.suppressBlankEmpty=true` prints a blank context line as an empty
-  line, not a single space** (git-config(1); checked with git 2.50.1). The
-  diff parser gives an empty line level 0, so a hunk's fold ends at the
-  first blank context line and the rest of its body becomes folds of their
-  own, all on rows of that hunk. Fold memory keys only the first such
-  piece (`fold_starts`); the broken hunk fold itself is not fixed yet.
-  Regression in tests/e2e/fold_gaps_edges.lua.
+- **With `diff.suppressBlankEmpty=true` an empty line inside a hunk is a
+  row, not padding** (git-config(1), git 2.50.1: a blank context line is
+  printed empty). Code that trimmed trailing empty lines off a hunk body
+  dropped a hunk's last row when it was blank context, and `git apply`
+  rejected the whole Visual `s` patch as "corrupt patch". A hunk's patch is
+  exactly the rows its `@@` header counts (plus `\ No newline`); never trim
+  it further. Regression in tests/e2e/blank_context_edges.lua.
+
+- **Combined diffs start with `diff --cc <path>`, not `diff --git`, and use
+  `@@@` headers** (git-diff(1), COMBINED DIFF FORMAT; `git diff` shows one
+  for every conflicted path during a merge). The format "was not meant to be
+  applied": `git apply` answers "No valid patches in input". A parser that
+  knows only `diff --git` folds the next file's header into the previous
+  hunk, and an `@@@` header has no `-a,b +c,d` to parse. Regression in
+  tests/e2e/blank_context_edges.lua.
 
 ## Neovim / test harness
 
