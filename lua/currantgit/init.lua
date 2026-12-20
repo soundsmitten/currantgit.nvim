@@ -2394,7 +2394,7 @@ open_branches = function(root, mods)
         vim.notify("CurrantGit: " .. parse_error, vim.log.levels.ERROR)
         return
       end
-      local lines, line_items, fold_levels, highlights = git_branches.render(items)
+      local lines, line_items, fold_levels, highlights = git_branches.render(items, { show_counts = config.get().ui.show_counts })
       navigation.update(0)
       local buffer = set_buffer(lines, items, "branches", line_items, root, fold_levels, highlights, mods)
       if view then
@@ -2742,9 +2742,10 @@ local function render_status_body(header, branch, sections, items, expanded, op,
       capabilities = { "collapse" },
     }
     section_nodes[#section_nodes + 1] = node
-    lines[#lines + 1] = ("Rebase plan (%d done, %d to do)"):format(#plan.done, #plan.todo)
+    lines[#lines + 1] = ui.show_counts and ("Rebase plan (%d done, %d to do)"):format(#plan.done, #plan.todo)
+      or "Rebase plan"
     highlight(#lines, 0, #"Rebase plan", "CurrantGitHeading")
-    highlight(#lines, #"Rebase plan ", #lines[#lines], "CurrantGitCount")
+    if ui.show_counts then highlight(#lines, #"Rebase plan ", #lines[#lines], "CurrantGitCount") end
     line_items[#lines] = node
     fold_levels[#lines] = ">1"
     local function step_row(step, state, index)
@@ -2802,7 +2803,8 @@ local function render_status_body(header, branch, sections, items, expanded, op,
           capabilities = { "collapse" },
         }
         section_nodes[#section_nodes + 1] = node
-        lines[#lines + 1] = string.format("%s (%d)", section.label, #section.items)
+        lines[#lines + 1] = ui.show_counts and string.format("%s (%d)", section.label, #section.items)
+          or section.label
         highlight(#lines, 0, #lines[#lines], "CurrantGitHeading")
         local section_count_start = lines[#lines]:find("(", 1, true)
         if section_count_start then highlight(#lines, section_count_start - 1, #lines[#lines], "CurrantGitCount") end
@@ -2879,9 +2881,9 @@ local function render_status_body(header, branch, sections, items, expanded, op,
     }
     section_nodes[#section_nodes + 1] = node
     local count = tostring(#commits.items) .. (commits.overflow and "+" or "")
-    lines[#lines + 1] = ("%s (%s)"):format(commits.label, count)
+    lines[#lines + 1] = ui.show_counts and ("%s (%s)"):format(commits.label, count) or commits.label
     highlight(#lines, 0, #commits.label, "CurrantGitHeading")
-    highlight(#lines, #commits.label + 1, #lines[#lines], "CurrantGitCount")
+    if ui.show_counts then highlight(#lines, #commits.label + 1, #lines[#lines], "CurrantGitCount") end
     line_items[#lines] = node
     fold_levels[#lines] = ">1"
     for _, item in ipairs(commits.items) do

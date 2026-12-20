@@ -80,7 +80,10 @@ and keys read the cursor of the window you are in. The "Available actions"
 list follows the row you see, also when `zc` or `zo` change it without
 moving the cursor.
 Section headings include their current item count, while the item identity and
-available actions remain attached to the item below the heading. On a clean
+available actions remain attached to the item below the heading. With
+`ui.show_counts = false` in |currantgit-setup| no heading carries a count:
+"Changes", the change sections, Unpushed and Unpulled, the rebase plan and
+the branch list's sections. On a clean
 repository the "Changes" heading and its sections are omitted entirely rather
 than shown with a zero count.
 
