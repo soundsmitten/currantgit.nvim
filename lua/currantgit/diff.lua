@@ -74,7 +74,8 @@ function M.parse(stdout, options)
       end
       fold_levels[line] = 2
       line_items[line] = current_hunk
-    elseif text:match("^diff %-%-git ") then
+      current_hunk.body_end = line
+    elseif text:match("^diff %-%-git ") or text:match("^diff %-%-cc ") or text:match("^diff %-%-combined ") then
       if current_hunk then current_hunk.end_line = line - 1 end
       header_lines = { text }
       current_hunk = nil
@@ -112,13 +113,27 @@ function M.parse(stdout, options)
         header_lines = hunk_header,
         capabilities = { "collapse", "stage", "unstage" },
       }
+      -- A combined diff (`@@@`, a merge in progress) "was not meant to be
+      -- applied" (git-diff(1)): its rows carry one column per parent, so
+      -- they are neither counted nor offered to stage.
+      local combined = text:match("^@@@") ~= nil
+      if combined then hunk.mode = "historical" end
+      hunk.body_end = not combined and line or nil
       hunks[#hunks + 1] = hunk
       line_items[line] = hunk
       current_hunk = hunk
-      old_left, new_left = hunk.old_count or 0, hunk.new_count or 0
+      if combined then
+        old_left, new_left = 0, 0
+      else
+        old_left, new_left = hunk.old_count or 0, hunk.new_count or 0
+      end
     elseif has_hunk and text ~= "" then
       fold_levels[line] = 2
       line_items[line] = current_hunk
+      -- "\ No newline at end of file" right after the last counted row.
+      if current_hunk and current_hunk.body_end == line - 1 and text:sub(1, 1) == "\\" then
+        current_hunk.body_end = line
+      end
     else
       fold_levels[line] = 0
     end
@@ -128,13 +143,18 @@ function M.parse(stdout, options)
       current_hunk.end_line = #lines
     end
     for _, hunk in ipairs(hunks) do
+      -- Exactly the rows the @@ header counts, as `git apply` reads them:
+      -- nothing after them, so a body ending on an empty blank-context row
+      -- (diff.suppressBlankEmpty) is not confused with trailing padding.
       local patch_lines = vim.deepcopy(hunk.header_lines)
-      for line = hunk.start_line, #lines do
-        if line > hunk.start_line and (lines[line]:match("^diff %-%-git ") or lines[line]:match("^@@")) then
+      for line = hunk.start_line, hunk.body_end or #lines do
+        if not hunk.body_end and line > hunk.start_line
+          and (lines[line]:match("^diff %-%-") or lines[line]:match("^@@")) then
           break
         end
         patch_lines[#patch_lines + 1] = lines[line]
       end
+      hunk.body_end = nil
       hunk.patch = table.concat(patch_lines, "\n") .. "\n"
     end
     fold_levels[#lines + 1] = "<1"

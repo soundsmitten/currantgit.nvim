@@ -296,6 +296,22 @@ these, see [`decisions/`](decisions/).
   is no longer a branch falls through to a tag or commit of that name,
   detached. A branch wins over a tag of the same name.
 
+- **With `diff.suppressBlankEmpty=true` an empty line inside a hunk is a
+  row, not padding** (git-config(1), git 2.50.1: a blank context line is
+  printed empty). Code that trimmed trailing empty lines off a hunk body
+  dropped a hunk's last row when it was blank context, and `git apply`
+  rejected the whole Visual `s` patch as "corrupt patch". A hunk's patch is
+  exactly the rows its `@@` header counts (plus `\ No newline`); never trim
+  it further. Regression in tests/e2e/blank_context_edges.lua.
+
+- **Combined diffs start with `diff --cc <path>`, not `diff --git`, and use
+  `@@@` headers** (git-diff(1), COMBINED DIFF FORMAT; `git diff` shows one
+  for every conflicted path during a merge). The format "was not meant to be
+  applied": `git apply` answers "No valid patches in input". A parser that
+  knows only `diff --git` folds the next file's header into the previous
+  hunk, and an `@@@` header has no `-a,b +c,d` to parse. Regression in
+  tests/e2e/blank_context_edges.lua.
+
 ## Neovim / test harness
 
 - **`vim.system(..., { text = true })` turns CRLF into LF**

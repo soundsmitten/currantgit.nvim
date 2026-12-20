@@ -271,6 +271,9 @@ roots, so |fold-commands| can collapse or reopen each hunk.
 A hunk's rows are counted from its `@@` header, so with Git's
 `diff.suppressBlankEmpty` (blank context lines printed empty) a hunk still
 folds, highlights and stages as one, its empty rows included.
+A combined diff (`diff --cc`, `@@@` hunks, as `:Git diff` shows a conflicted
+file during a merge) is for reading only: its hunks fold but `s` and `u`
+do not apply to them, since Git does not apply combined diffs.
 Each hunk is also a stable semantic item with source ranges and collapse,
 stage, and unstage capabilities. On a working diff, `s` stages the current
 hunk. On a staged diff, `u` unstages the current hunk. These actions send the
