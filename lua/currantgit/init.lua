@@ -2083,9 +2083,9 @@ local function fold_start(fold_levels, rows, line)
 end
 
 -- Every fold start in `buffer`, by line: { depth, key }. Only a row's first
--- unmarked fold gets its key: with diff.suppressBlankEmpty a blank context
--- line is empty, level 0, and cuts a hunk's body into pieces that all start
--- on rows of that hunk; only its first piece is remembered.
+-- unmarked fold gets its key: should a level-0 row ever cut one item's rows
+-- into pieces, each a fold of its own, only the first piece is remembered
+-- rather than all of them under one key.
 local function fold_starts(buffer, rows)
   local fold_levels = vim.b[buffer].currantgit_fold_levels or {}
   local starts, seen = {}, {}

@@ -57,8 +57,24 @@ function M.parse(stdout, options)
   local header_lines = {}
   local current_hunk
   local has_hunk = false
+  -- Rows still to come in the current hunk, counted from its @@ header:
+  -- with diff.suppressBlankEmpty a blank context row is an empty line, not
+  -- " " (git-config(1)), so an empty line alone cannot end a hunk.
+  local old_left, new_left = 0, 0
   for line, text in ipairs(lines) do
-    if text:match("^diff %-%-git ") then
+    if current_hunk and (old_left > 0 or new_left > 0)
+      and not text:match("^diff %-%-git ") and not text:match("^@@") then
+      local mark = text:sub(1, 1)
+      if mark == "-" then
+        old_left = old_left - 1
+      elseif mark == "+" then
+        new_left = new_left - 1
+      elseif mark ~= "\\" then
+        old_left, new_left = old_left - 1, new_left - 1
+      end
+      fold_levels[line] = 2
+      line_items[line] = current_hunk
+    elseif text:match("^diff %-%-git ") then
       if current_hunk then current_hunk.end_line = line - 1 end
       header_lines = { text }
       current_hunk = nil
@@ -99,6 +115,7 @@ function M.parse(stdout, options)
       hunks[#hunks + 1] = hunk
       line_items[line] = hunk
       current_hunk = hunk
+      old_left, new_left = hunk.old_count or 0, hunk.new_count or 0
     elseif has_hunk and text ~= "" then
       fold_levels[line] = 2
       line_items[line] = current_hunk

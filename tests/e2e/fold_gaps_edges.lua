@@ -72,8 +72,8 @@ local function two_files(s)
 end
 
 -- diff.suppressBlankEmpty prints a blank context line as an empty line
--- (git-config(1)), which the diff parser gives level 0: the hunk's body is
--- cut into pieces, each a fold that starts on a row of the same hunk.
+-- (git-config(1)). The parser counts a hunk's rows from its @@ header, so
+-- the body stays one fold across it (docs/iterations/0049).
 local function blank_context(s)
   s:write("f.txt", "l1\nl2\nl3\n\nl5\nl6\n\nl8\nl9\nl10\nl11\nl12\nl13\nl14\nl15\nl16\nl17\nl18\nl19\nl20\n")
   s:git({ "add", "." })
@@ -84,7 +84,7 @@ end
 
 return {
   {
-    name = "fold gaps edge: with blank context lines, a closed body closes only its own piece after a render",
+    name = "fold gaps edge: with blank context lines, a hunk body is one fold, still closed after a render",
     fixture = blank_context,
     run = function(s)
       s:open_status()
@@ -95,16 +95,15 @@ return {
       local header = line_of(s, "@@ -1,")
       s:keys((header + 2) .. "Gzc")
       s:wait("body closed", function() return closed_at(s, header + 2) == header + 1 end)
-      equal(fold_start(s, " l5"), -1, "the next piece open")
+      equal(fold_start(s, " l8"), header + 1, "the body past the blank lines is in it")
       s:search("@@ -16")
       s:press("s")
       s:wait("second hunk gone", function() return line_of(s, "+L19") == nil end)
       s:settle()
       header = line_of(s, "@@ -1,")
-      equal(closed_at(s, header + 1), header + 1, "the closed piece still closed")
+      equal(closed_at(s, header + 1), header + 1, "the body still closed")
       equal(closed_at(s, header), -1, "the @@ row shown")
-      equal(fold_start(s, " l5"), -1, "the next piece still open")
-      equal(fold_start(s, " l8"), -1, "the last piece still open")
+      equal(fold_start(s, " l8"), header + 1, "all of it")
     end,
   },
   {

@@ -104,7 +104,7 @@ end
 -- `options.path` is the fallback path for hunks without a file header.
 function M.apply(buffer, start_row, lines, options)
   options = options or {}
-  local _, _, _, hunks = diff.parse(table.concat(lines, "\n"), { path = options.path })
+  local _, _, line_items, hunks = diff.parse(table.concat(lines, "\n"), { path = options.path })
   local syntax = #lines <= MAX_SYNTAX_LINES
   local in_body = {}
   for _, hunk in ipairs(hunks) do
@@ -115,6 +115,9 @@ function M.apply(buffer, start_row, lines, options)
     for line = hunk.start_line + 1, math.min(hunk.end_line, #lines) do
       local text = lines[line]
       local prefix = text:sub(1, 1)
+      -- With diff.suppressBlankEmpty a blank context row is empty; the
+      -- parser counted it into this hunk.
+      if text == "" and line_items[line] == hunk then prefix = " " end
       if prefix ~= " " and prefix ~= "+" and prefix ~= "-" and prefix ~= "\\" then break end
       in_body[line] = true
       local row = start_row + line - 1
