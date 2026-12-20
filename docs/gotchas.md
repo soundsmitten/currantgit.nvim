@@ -296,6 +296,14 @@ these, see [`decisions/`](decisions/).
   is no longer a branch falls through to a tag or commit of that name,
   detached. A branch wins over a tag of the same name.
 
+- **`diff.suppressBlankEmpty=true` prints a blank context line as an empty
+  line, not a single space** (git-config(1); checked with git 2.50.1). The
+  diff parser gives an empty line level 0, so a hunk's fold ends at the
+  first blank context line and the rest of its body becomes folds of their
+  own, all on rows of that hunk. Fold memory keys only the first such
+  piece (`fold_starts`); the broken hunk fold itself is not fixed yet.
+  Regression in tests/e2e/fold_gaps_edges.lua.
+
 ## Neovim / test harness
 
 - **`vim.system(..., { text = true })` turns CRLF into LF**

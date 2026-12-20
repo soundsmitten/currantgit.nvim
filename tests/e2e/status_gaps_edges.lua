@@ -310,8 +310,8 @@ return {
         :format(open_capture, closed_capture, open_ms, closed_ms))
       local after = fingerprint(s, window)
       -- Section, file, then all 600 hunks closed. (A hunk's body is a fold
-      -- of its own that zM closes too; it is remembered as its hunk, and
-      -- not closed again: docs/iterations/0047.)
+      -- of its own that zM closes too; it is remembered and closed again
+      -- as well: docs/iterations/0048.)
       equal({ after[1], after[2], after[3] }, { before[1], before[2], before[3] }, "the same folds closed after r")
       equal(select(2, after[3]:gsub(",", "")) + 1, 600, "600 hunks closed")
       expect(closed_capture < 1000, "capture took %.0f ms", closed_capture)
@@ -611,9 +611,11 @@ return {
       local now = line_of(s, "+three")
       local hunk_now = (function() local l = now; local lines = s:lines(); while l > 1 and lines[l]:sub(1, 2) ~= "@@" do l = l - 1 end return l end)()
       equal(shown[1]:match("^(%d+)%-"), tostring(hunk_now), "the second window: the +three hunk closed: " .. vim.inspect(shown))
-      -- Its body, closed first, is remembered as the hunk and comes back
-      -- open (docs/iterations/0047).
-      equal(#shown, 2, "it and nothing else: " .. vim.inspect(shown))
+      -- Its body, closed first, is remembered too (docs/iterations/0048):
+      -- the hunk's fold, then the body's from the row below the @@ row.
+      local hunk_end = shown[1]:match("%-(%d+)$")
+      equal(shown, { hunk_now .. "-" .. hunk_end, (hunk_now + 1) .. "-" .. hunk_end, "" },
+        "it, its body and nothing else: " .. vim.inspect(shown))
     end,
   },
 }
