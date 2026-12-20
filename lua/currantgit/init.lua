@@ -2913,6 +2913,12 @@ local function render_status_body(header, branch, sections, items, expanded, op,
         fold_levels[#lines] = 1
       end
     end
+    -- Without a count there is no "256+" to say the list is cut short.
+    if commits.overflow and not ui.show_counts then
+      lines[#lines + 1] = "  (more not shown)"
+      highlight(#lines, 0, #lines[#lines], "CurrantGitCount")
+      fold_levels[#lines] = 1
+    end
     lines[#lines + 1] = ""
     fold_levels[#lines] = "<1"
   end

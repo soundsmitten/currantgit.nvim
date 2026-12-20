@@ -101,6 +101,49 @@ return {
     end,
   },
   {
+    -- With no count there is no "256+" to say the list was cut short, so a
+    -- row says so instead; exactly the cap needs none.
+    name = "show counts off: a commit list cut at 256 says so in a row of its own",
+    fixture = function(s)
+      commit(s, "f0", "f0\n", "base")
+      local tree = s:git({ "rev-parse", "HEAD^{tree}" })
+      local parent = s:git({ "rev-parse", "HEAD" })
+      for i = 1, 260 do
+        parent = s:git({ "commit-tree", tree, "-p", parent, "-m", "n" .. i })
+      end
+      s:git({ "update-ref", "refs/heads/main", parent })
+      s:git({ "config", "remote.origin.url", s.dir .. "/origin.git" })
+      s:git({ "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*" })
+      s:git({ "config", "branch.main.remote", "origin" })
+      s:git({ "config", "branch.main.merge", "refs/heads/main" })
+      s:git({ "update-ref", "refs/remotes/origin/main", "HEAD~256" })
+    end,
+    run = function(s)
+      no_counts(s)
+      s:open_status()
+      local function rows()
+        local lines, start = s:lines(), line_of(s, "Unpushed to origin/main")
+        assert(start, "Unpushed heading: " .. vim.inspect(vim.list_slice(lines, 1, 6)))
+        local out = {}
+        for index = start + 1, #lines do
+          if lines[index] == "" then break end
+          out[#out + 1] = lines[index]
+        end
+        return out
+      end
+      equal(#rows(), 256, "exactly 256: all of them")
+      expect(not rows()[256]:find("not shown", 1, true), "exactly the cap: no note")
+      s:git({ "update-ref", "refs/remotes/origin/main", "HEAD~257" })
+      s:press("r")
+      s:settle()
+      local shown = rows()
+      equal(#shown, 257, "256 commits and the note")
+      equal(shown[257], "  (more not shown)", "the note")
+      expect(type(s:eval("vim.b.currantgit_line_items[" .. (line_of(s, "Unpushed to origin/main") + 257) .. "]")) ~= "table",
+        "the note is not an item")
+    end,
+  },
+  {
     name = "show counts on (the default): headings keep their counts",
     fixture = busy,
     run = function(s)

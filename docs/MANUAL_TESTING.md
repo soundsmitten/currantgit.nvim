@@ -643,7 +643,8 @@ In a scratch Neovim with this checkout on the runtimepath
   `Changes`, `Staged changes`, `Unstaged changes`, `Untracked files`,
   `Unpushed to origin/main`; `:Git branch` shows `Local` and `Remote`; during
   a rebase (section 15) the plan heading is just `Rebase plan`. `=` and `zc`
-  on them still fold, and folds survive `r`. Per-file conflict counts
+  on them still fold, and folds survive `r`. (A list cut at 256 commits ends
+  in a `(more not shown)` row instead of `256+`; the e2e suite covers it.) Per-file conflict counts
   (`0/2`) are not heading counts and stay.
 - [ ] **G-4** `conflict = { layout = "single" }`: in kitchen, `<CR>` on a
   conflict opens the result pane alone; `gl` gives three.

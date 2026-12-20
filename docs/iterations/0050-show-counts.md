@@ -7,6 +7,10 @@ its `(N)`.
 - Status: the change sections, Unpushed/Unpulled (`256+` included) and the
   rebase plan's `(n done, m to do)` follow the option. The count highlight
   is only added when there is a count.
+- Review: with no count, a list cut at 256 commits gave no sign of it (the
+  `+` was part of the count). It now ends in a `(more not shown)` row, no
+  item, highlighted `CurrantGitCount`. Exactly 256 shows none. Test failed
+  first.
 - Branches: `branches.render(items, { show_counts = ... })`; `Local` and
   `Remote` follow it. The default (no options) still shows counts.
 - Not heading counts, left as they are: a conflict row's `resolved/total`,

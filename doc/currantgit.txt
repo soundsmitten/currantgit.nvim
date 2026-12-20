@@ -116,7 +116,8 @@ target gets its own sections only when it differs from the upstream (a
 triangular workflow, see |currantgit-log-rebase| `Rp`). With neither
 resolved but a remote configured, "Unpushed to *" lists the commits on no
 remote (`HEAD --not --remotes`). Each section is a fold and lists at most 256
-commits (the count then reads `256+`). Detached HEAD shows none. Nothing is
+commits (the count then reads `256+`; with `ui.show_counts = false` a last
+row reads `(more not shown)`). Detached HEAD shows none. Nothing is
 fetched: the sections compare with the remote-tracking refs as they are.
 
 <CR>                    On a commit row, open the commit (`commit.open`).
