@@ -62,8 +62,11 @@ and folds you left open stay open. A fold is remembered by what it holds (a
 section, a file's inline diff, a hunk's text), not by its line, so it
 follows its rows when the lines around them change. Folds closed inside
 another closed fold are remembered too: `zo` on the outer one after a
-refresh shows them still closed. (A jump such as CTRL-O opens the fold it
-lands in, as 'foldopen' says; that is Vim, not a refresh.)
+refresh shows them still closed. A hunk's body (its lines below the `@@`
+row) is a fold of its own inside the hunk's: closed with `zc` from a body
+line, it stays closed too, and the `@@` row stays shown. (A jump such as
+CTRL-O opens the fold it lands in, as 'foldopen' says; that is Vim, not a
+refresh.)
 Inside a closed fold, keys act on the fold's first line, the one you see,
 not on the hidden row the cursor may be on (a refresh that shifts lines
 under the cursor can leave it there), but only when the fold is that row's
@@ -131,9 +134,10 @@ Ri Rf Ru Rp Rw Rm Rd    On a commit row, the log's rebase keys
                         These keys are mapped only while the cursor is on a
                         commit row (docs/decisions/0019). There `R` alone
                         does nothing; on every other row `R` restores a
-                        conflict, at once. In Visual mode `R` (Vim's
-                        replace-lines, which a read-only surface cannot do)
-                        only says this; the same goes for the log.
+                        conflict, at once. In Visual or Select mode `R`
+                        (Vim's replace, which a read-only surface cannot do)
+                        only says this; the same goes for the log, the diff
+                        view, the branch list and the worktree list.
 
 Differences from Fugitive: `gp` and `gP` take a [count] of commits, not
 files; no sections on a detached HEAD; "Unpushed to *"

@@ -611,9 +611,11 @@ return {
       local now = line_of(s, "+three")
       local hunk_now = (function() local l = now; local lines = s:lines(); while l > 1 and lines[l]:sub(1, 2) ~= "@@" do l = l - 1 end return l end)()
       equal(shown[1]:match("^(%d+)%-"), tostring(hunk_now), "the second window: the +three hunk closed: " .. vim.inspect(shown))
-      -- Its body, closed first, is remembered as the hunk and comes back
-      -- open (docs/iterations/0047).
-      equal(#shown, 2, "it and nothing else: " .. vim.inspect(shown))
+      -- Its body, closed first, is remembered too (docs/iterations/0048):
+      -- the hunk's fold, then the body's from the row below the @@ row.
+      local hunk_end = shown[1]:match("%-(%d+)$")
+      equal(shown, { hunk_now .. "-" .. hunk_end, (hunk_now + 1) .. "-" .. hunk_end, "" },
+        "it, its body and nothing else: " .. vim.inspect(shown))
     end,
   },
 }

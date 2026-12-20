@@ -1814,9 +1814,12 @@ end
 
 -- Vim's Visual `R` replaces the selected lines, which a read-only surface
 -- refuses with E21. CurrantGit's R keys act on one row, so say that.
-visual_R = function()
-  vim.cmd("normal! \27")
-  vim.notify("CurrantGit: R acts on one row: Ri Rf Ru Rp Rw Rm Rd on a commit, R on a conflict")
+-- Select mode's `R` would replace the selection the same way.
+visual_R = function(buffer)
+  vim.keymap.set({ "x", "s" }, "R", function()
+    vim.cmd("normal! \27")
+    vim.notify("CurrantGit: R acts on one row: Ri Rf Ru Rp Rw Rm Rd on a commit, R on a conflict")
+  end, { buffer = buffer, silent = true, desc = "CurrantGit" })
 end
 
 -- zc/zo/za and friends change the row shown under the cursor without
@@ -1901,7 +1904,7 @@ local function attach_status(buffer)
   for _, key in ipairs({ "s", "u", "-", "X" }) do
     map("x", key, function() dispatch_selection(buffer, key, vim.v.count) end)
   end
-  map("x", "R", function() visual_R() end)
+  visual_R(buffer)
   local group = vim.api.nvim_create_augroup("CurrantGitStatus" .. buffer, { clear = true })
   local function follow()
     sync_status_rebase_keys(buffer)
@@ -1934,6 +1937,7 @@ attach_diff = function(buffer)
   vim.keymap.set("x", "u", function() dispatch_selection(buffer, "u") end, {
     buffer = buffer, silent = true, desc = "Unstage selected diff hunks",
   })
+  visual_R(buffer)
 end
 
 attach_log = function(buffer)
@@ -1948,7 +1952,7 @@ attach_log = function(buffer)
   -- An unfinished R prefix would fall back to Replace mode after
   -- 'timeoutlen' and fail with E21 on this read-only buffer.
   vim.keymap.set("n", "R", "<Nop>", { buffer = buffer, desc = "CurrantGit rebase keys (Ri Rf Ru Rp Rw Rm Rd)" })
-  vim.keymap.set("x", "R", function() visual_R() end, { buffer = buffer, silent = true, desc = "CurrantGit" })
+  visual_R(buffer)
   vim.keymap.set("n", "r", function() dispatch_current(buffer, "surface.refresh") end, {
     buffer = buffer, silent = true, desc = "Refresh log",
   })
@@ -1972,6 +1976,7 @@ attach_worktrees = function(buffer)
   end
   map("r", function() dispatch_current(buffer, "surface.refresh") end, "Refresh worktrees")
   map("g?", function() dispatch_current(buffer, "surface.help") end, "Worktrees help")
+  visual_R(buffer)
   local group = vim.api.nvim_create_augroup("CurrantGitWorktrees" .. buffer, { clear = true })
   vim.api.nvim_create_autocmd("CursorMoved", {
     group = group, buffer = buffer,
@@ -1992,6 +1997,7 @@ attach_branches = function(buffer)
   end
   map("r", function() dispatch_current(buffer, "surface.refresh") end, "Refresh branches")
   map("g?", function() dispatch_current(buffer, "surface.help") end, "Branches help")
+  visual_R(buffer)
   local group = vim.api.nvim_create_augroup("CurrantGitBranches" .. buffer, { clear = true })
   local function follow()
     local footer_start = vim.b[buffer].currantgit_footer_start
@@ -2050,6 +2056,32 @@ local function row_keys(buffer)
   return keys
 end
 
+-- The depth of the fold that starts on `line`, or nil. A ">N" level starts
+-- one; so does a plain level deeper than the line above it: a hunk's body
+-- (level 2 under its ">1" @@ row) is a fold of its own with no marker.
+-- Such a fold shares its row's item, so its key is told apart.
+local function level_depth(level)
+  if type(level) == "number" then return level end
+  if type(level) == "string" then
+    local value = tonumber(level:sub(2))
+    if value and level:sub(1, 1) == "<" then return value - 1 end
+    return value or tonumber(level) or 0
+  end
+  return 0
+end
+
+local function fold_start(fold_levels, rows, line)
+  local level = fold_levels[line]
+  if type(level) == "string" and level:sub(1, 1) == ">" then
+    return tonumber(level:sub(2)), rows[line]
+  end
+  local depth = type(level) == "number" and level
+    or type(level) == "string" and tonumber(level)
+  if depth and depth > level_depth(fold_levels[line - 1]) and rows[line] then
+    return depth, rows[line] .. "\0inner"
+  end
+end
+
 -- The keys of the closed folds in `window`, which shows `buffer`. A fold
 -- closed inside another closed fold is hidden from foldclosed(), so each
 -- closed fold is opened one level to look inside it, and closed again
@@ -2059,6 +2091,7 @@ local function closed_fold_keys(buffer, window)
   vim.api.nvim_win_call(window, function()
     if vim.wo.foldmethod ~= "expr" then return end
     local rows = row_keys(buffer)
+    local fold_levels = vim.b[buffer].currantgit_fold_levels or {}
     local view = vim.fn.winsaveview()
     local opened = {}
     local function scan(first, last)
@@ -2066,7 +2099,8 @@ local function closed_fold_keys(buffer, window)
       while line <= last do
         if vim.fn.foldclosed(line) == line then
           local fold_end = vim.fn.foldclosedend(line)
-          if rows[line] then keys[rows[line]] = true end
+          local _, key = fold_start(fold_levels, rows, line)
+          if key then keys[key] = true end
           if pcall(vim.cmd, line .. "foldopen") and vim.fn.foldclosed(line) ~= line then
             opened[#opened + 1] = line
             -- The fold's own first line is its row; look at what it holds.
@@ -2092,9 +2126,8 @@ local function close_folds(buffer, keys)
   local rows = row_keys(buffer)
   local starts = {}
   for line = 1, vim.api.nvim_buf_line_count(buffer) do
-    local level = fold_levels[line]
-    local depth = type(level) == "string" and level:sub(1, 1) == ">" and tonumber(level:sub(2))
-    if depth and rows[line] and keys[rows[line]] then
+    local depth, key = fold_start(fold_levels, rows, line)
+    if depth and key and keys[key] then
       starts[#starts + 1] = { line = line, depth = depth }
     end
   end
