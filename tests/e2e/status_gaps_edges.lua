@@ -310,8 +310,8 @@ return {
         :format(open_capture, closed_capture, open_ms, closed_ms))
       local after = fingerprint(s, window)
       -- Section, file, then all 600 hunks closed. (A hunk's body is a fold
-      -- of its own that zM closes too; it is remembered as its hunk, and
-      -- not closed again: docs/iterations/0047.)
+      -- of its own that zM closes too; it is remembered and closed again
+      -- as well: docs/iterations/0048.)
       equal({ after[1], after[2], after[3] }, { before[1], before[2], before[3] }, "the same folds closed after r")
       equal(select(2, after[3]:gsub(",", "")) + 1, 600, "600 hunks closed")
       expect(closed_capture < 1000, "capture took %.0f ms", closed_capture)

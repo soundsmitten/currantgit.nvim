@@ -2082,6 +2082,25 @@ local function fold_start(fold_levels, rows, line)
   end
 end
 
+-- Every fold start in `buffer`, by line: { depth, key }. Only a row's first
+-- unmarked fold gets its key: with diff.suppressBlankEmpty a blank context
+-- line is empty, level 0, and cuts a hunk's body into pieces that all start
+-- on rows of that hunk; only its first piece is remembered.
+local function fold_starts(buffer, rows)
+  local fold_levels = vim.b[buffer].currantgit_fold_levels or {}
+  local starts, seen = {}, {}
+  for line = 1, vim.api.nvim_buf_line_count(buffer) do
+    local depth, key = fold_start(fold_levels, rows, line)
+    local level = fold_levels[line]
+    local inner = not (type(level) == "string" and level:sub(1, 1) == ">")
+    if key and not (inner and seen[key]) then
+      seen[key] = true
+      starts[line] = { depth = depth, key = key }
+    end
+  end
+  return starts
+end
+
 -- The keys of the closed folds in `window`, which shows `buffer`. A fold
 -- closed inside another closed fold is hidden from foldclosed(), so each
 -- closed fold is opened one level to look inside it, and closed again
@@ -2090,8 +2109,7 @@ local function closed_fold_keys(buffer, window)
   local keys = {}
   vim.api.nvim_win_call(window, function()
     if vim.wo.foldmethod ~= "expr" then return end
-    local rows = row_keys(buffer)
-    local fold_levels = vim.b[buffer].currantgit_fold_levels or {}
+    local starts = fold_starts(buffer, row_keys(buffer))
     local view = vim.fn.winsaveview()
     local opened = {}
     local function scan(first, last)
@@ -2099,8 +2117,7 @@ local function closed_fold_keys(buffer, window)
       while line <= last do
         if vim.fn.foldclosed(line) == line then
           local fold_end = vim.fn.foldclosedend(line)
-          local _, key = fold_start(fold_levels, rows, line)
-          if key then keys[key] = true end
+          if starts[line] then keys[starts[line].key] = true end
           if pcall(vim.cmd, line .. "foldopen") and vim.fn.foldclosed(line) ~= line then
             opened[#opened + 1] = line
             -- The fold's own first line is its row; look at what it holds.
@@ -2122,13 +2139,10 @@ end
 -- whose key was closed: innermost first, so an outer fold closes over it.
 local function close_folds(buffer, keys)
   if not keys or next(keys) == nil then return end
-  local fold_levels = vim.b[buffer].currantgit_fold_levels or {}
-  local rows = row_keys(buffer)
   local starts = {}
-  for line = 1, vim.api.nvim_buf_line_count(buffer) do
-    local depth, key = fold_start(fold_levels, rows, line)
-    if depth and key and keys[key] then
-      starts[#starts + 1] = { line = line, depth = depth }
+  for line, start in pairs(fold_starts(buffer, row_keys(buffer))) do
+    if start.depth and keys[start.key] then
+      starts[#starts + 1] = { line = line, depth = start.depth }
     end
   end
   table.sort(starts, function(a, b) return a.depth > b.depth end)

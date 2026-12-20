@@ -20,3 +20,20 @@ Slice: the two gaps iteration 0047 left open.
   the fix (body fold lost by one row; E21). One older edge test
   (`status_gaps_edges`, two windows) asserted the old limit, that the body
   came back open; it now expects the body closed as well.
+
+Adversarial pass (`tests/e2e/fold_gaps_edges.lua`, 7 scenarios):
+
+- Bug: with `diff.suppressBlankEmpty=true` a blank context line is empty
+  and level 0, so a hunk's body is cut into pieces, each a fold starting
+  on a row of the same hunk, all with the same `\0inner` key. Closing the
+  first piece closed every piece after a render. Only a row's first
+  unmarked fold now gets the key (`fold_starts`). The hunk's own fold
+  still ends at the first blank line (docs/gotchas.md): not fixed here.
+- Held up: body folds in a status commit diff (`=` on a commit row),
+  in the second file of `:Git diff`, after staging the hunk above in a
+  status inline diff, and nested in a closed file and section; a closed
+  run of file rows in status (a plain level-2 run under its section) is
+  now remembered by its first row and comes back over the same rows;
+  Select `R` leaves the per-row normal `R` and `Ri`.. maps alone and is
+  buffer-local. The 600-hunk timing test is unchanged (about 1.1 s per r,
+  open or after zM, on main and on this branch).
